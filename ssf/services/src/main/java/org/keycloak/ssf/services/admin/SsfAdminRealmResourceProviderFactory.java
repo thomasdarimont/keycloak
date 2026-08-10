@@ -7,7 +7,6 @@ import org.keycloak.models.KeycloakSessionFactory;
 import org.keycloak.provider.EnvironmentDependentProviderFactory;
 import org.keycloak.services.resources.admin.ext.AdminRealmResourceProvider;
 import org.keycloak.services.resources.admin.ext.AdminRealmResourceProviderFactory;
-import org.keycloak.ssf.Ssf;
 
 /**
  * Exposes the {@link SsfAdminResource}
@@ -26,11 +25,10 @@ public class SsfAdminRealmResourceProviderFactory implements AdminRealmResourceP
 
     @Override
     public AdminRealmResourceProvider create(KeycloakSession session) {
-
-        if (!Ssf.isTransmitterEnabled(session.getContext().getRealm())) {
-            return null;
-        }
-
+        // Deliberately no per-realm gating here: probing realm state on every admin request
+        // would be too costly. SsfAdminRealmResourceProvider#getResource exposes the full SSF
+        // admin surface only for transmitter-enabled realms and falls back to the receiver-only
+        // surface otherwise, where unknown receiver aliases yield a 404.
         return new SsfAdminRealmResourceProvider();
     }
 

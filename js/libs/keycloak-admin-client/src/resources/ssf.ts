@@ -9,6 +9,7 @@ import type {
   SsfEventRepresentation,
   SsfEventStatsRepresentation,
   SsfStreamConfigInputRepresentation,
+  SsfStreamRepresentation,
   SsfStreamStatusRepresentation,
 } from "../defs/ssfRepresentation.js";
 import type { KeycloakAdminClient } from "../client.js";
@@ -102,6 +103,51 @@ export class Ssf extends Resource<{ realm?: string }> {
     method: "POST",
     path: "/clients/{clientId}/stream/verify",
     urlParamKeys: ["clientId"],
+  });
+
+  public verifyReceiverStream = this.makeRequest<{ alias: string }, void>({
+    method: "POST",
+    path: "/receivers/{alias}/verify",
+    urlParamKeys: ["alias"],
+  });
+
+  public createReceiverStream = this.makeRequest<
+    { alias: string },
+    SsfStreamRepresentation
+  >({
+    method: "POST",
+    path: "/receivers/{alias}/stream",
+    urlParamKeys: ["alias"],
+  });
+
+  public getReceiverStream = this.makeRequest<
+    { alias: string },
+    SsfStreamRepresentation | null
+  >({
+    method: "GET",
+    path: "/receivers/{alias}/stream",
+    urlParamKeys: ["alias"],
+    catchNotFound: true,
+  });
+
+  public refreshReceiverStream = this.makeRequest<
+    { alias: string },
+    SsfStreamRepresentation
+  >({
+    method: "POST",
+    path: "/receivers/{alias}/stream/refresh",
+    urlParamKeys: ["alias"],
+  });
+
+  public getReceiverAvailableEvents = this.makeRequest<void, string[]>({
+    method: "GET",
+    path: "/receivers/available-events",
+  });
+
+  public deleteReceiverStream = this.makeRequest<{ alias: string }, void>({
+    method: "DELETE",
+    path: "/receivers/{alias}/stream",
+    urlParamKeys: ["alias"],
   });
 
   public updateClientStreamStatus = this.makeUpdateRequest<

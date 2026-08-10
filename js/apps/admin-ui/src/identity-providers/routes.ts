@@ -4,6 +4,7 @@ import { IdentityProviderKeycloakOidcRoute } from "./routes/IdentityProviderKeyc
 import { IdentityProviderOidcRoute } from "./routes/IdentityProviderOidc";
 import { IdentityProviderSamlRoute } from "./routes/IdentityProviderSaml";
 import { IdentityProviderSpiffeRoute } from "./routes/IdentityProviderSpiffe";
+import { IdentityProviderSsfReceiverRoute } from "./routes/IdentityProviderSsfReceiver";
 import { IdentityProviderKubernetesRoute } from "./routes/IdentityProviderKubernetes";
 import { IdentityProviderDefaultTrustRoute } from "./routes/IdentityProviderDefaultTrust";
 import { IdentityProviderOid4VpRoute } from "./routes/IdentityProviderOid4Vp";
@@ -21,6 +22,7 @@ const routes: AppRouteObject[] = [
   IdentityProviderOidcRoute,
   IdentityProviderSamlRoute,
   IdentityProviderSpiffeRoute,
+  IdentityProviderSsfReceiverRoute,
   IdentityProviderJWTAuthorizationGrantRoute,
   IdentityProviderKubernetesRoute,
   IdentityProviderDefaultTrustRoute,

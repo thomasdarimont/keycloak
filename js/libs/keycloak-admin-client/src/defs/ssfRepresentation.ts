@@ -36,6 +36,19 @@ export interface SsfStreamStatusRepresentation {
   reason?: string;
 }
 
+/** SSF 1.0 §7.1.1 stream configuration wire shape. */
+export interface SsfStreamRepresentation {
+  stream_id?: string;
+  description?: string;
+  iss?: string;
+  aud?: string | string[];
+  events_supported?: string[];
+  events_requested?: string[];
+  events_delivered?: string[];
+  delivery?: SsfStreamDeliveryConfig;
+  min_verification_interval?: number;
+}
+
 export interface SsfConfigRepresentation {
   defaultSupportedEvents?: string[];
   availableSupportedEvents?: string[];

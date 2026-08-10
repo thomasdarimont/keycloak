@@ -69,6 +69,7 @@ import org.keycloak.ssf.transmitter.stream.storage.client.ClientStreamStore;
 import org.keycloak.ssf.transmitter.subject.AdminSubjectResult;
 import org.keycloak.ssf.transmitter.subject.SubjectManagementResult;
 import org.keycloak.ssf.transmitter.subject.SubjectManagementService;
+import org.keycloak.ssf.receiver.resources.SsfReceiverAdminResource;
 import org.keycloak.ssf.transmitter.support.SsfAuthUtil;
 import org.keycloak.ssf.transmitter.support.SsfErrorRepresentation;
 import org.keycloak.ssf.transmitter.support.SsfUtil;
@@ -138,6 +139,16 @@ public class SsfAdminResource {
      */
     protected SubjectManagementService subjectManagementService() {
         return transmitter.subjectManagementService();
+    }
+
+    /**
+     * SSF Receiver admin operations, e.g. triggering stream verification for a receiver.
+     *
+     * The endpoints are available via {@code $KC_ADMIN_URL/admin/realms/{realm}/ssf/receivers}
+     */
+    @Path("receivers")
+    public SsfReceiverAdminResource receivers() {
+        return new SsfReceiverAdminResource(session, auth);
     }
 
     protected SsfStreamStore streamStore() {

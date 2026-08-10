@@ -191,7 +191,7 @@ public final class SsfEventRegistry {
         if (known.isEmpty()) {
             return Set.of();
         }
-        java.util.Set<String> result = new java.util.LinkedHashSet<>(known.size());
+        Set<String> result = new LinkedHashSet<>(known.size());
         for (String type : known) {
             if (!STREAM_LIFECYCLE_EVENT_TYPES.contains(type)) {
                 result.add(type);

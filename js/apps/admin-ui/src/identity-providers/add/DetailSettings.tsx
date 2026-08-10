@@ -76,6 +76,8 @@ import { OIDCGeneralSettings } from "./OIDCGeneralSettings";
 import { ReqAuthnConstraints } from "./ReqAuthnConstraintsSettings";
 import { SamlGeneralSettings } from "./SamlGeneralSettings";
 import { SpiffeSettings } from "./SpiffeSettings";
+import { SsfReceiverSettings } from "./SsfReceiverSettings";
+import { SsfReceiverStreamSettings } from "./SsfReceiverStreamSettings";
 import { AdminEvents } from "../../events/AdminEvents";
 import { UserProfileClaimsSettings } from "./OAuth2UserProfileClaimsSettings";
 import { KubernetesSettings } from "./KubernetesSettings";
@@ -96,6 +98,7 @@ type HeaderProps = {
   value: boolean;
   save: () => void;
   toggleDeleteDialog: () => void;
+  refresh: () => void;
 };
 
 type IdPWithMapperAttributes = IdentityProviderMapperRepresentation & {
@@ -106,7 +109,13 @@ type IdPWithMapperAttributes = IdentityProviderMapperRepresentation & {
   mapperId: string;
 };
 
-const Header = ({ onChange, value, save, toggleDeleteDialog }: HeaderProps) => {
+const Header = ({
+  onChange,
+  value,
+  save,
+  toggleDeleteDialog,
+  refresh,
+}: HeaderProps) => {
   const { adminClient } = useAdminClient();
 
   const { t } = useTranslation();
@@ -193,6 +202,53 @@ const Header = ({ onChange, value, save, toggleDeleteDialog }: HeaderProps) => {
     }
   };
 
+  const triggerSsfVerification = async (alias: string) => {
+    try {
+      await adminClient.ssf.verifyReceiverStream({ alias });
+      addAlert(t("ssfTriggerVerificationSuccess"), AlertVariant.success);
+    } catch (error) {
+      addError("ssfTriggerVerificationError", error);
+    }
+  };
+
+  const refreshSsfProvider = async (alias: string) => {
+    const updated = await adminClient.identityProviders.findOne({ alias });
+    if (updated) {
+      setProvider(updated);
+    }
+    refresh();
+  };
+
+  const createSsfStream = async (alias: string) => {
+    try {
+      await adminClient.ssf.createReceiverStream({ alias });
+      addAlert(t("ssfCreateStreamSuccess"), AlertVariant.success);
+      await refreshSsfProvider(alias);
+    } catch (error) {
+      addError("ssfCreateStreamError", error);
+    }
+  };
+
+  const deleteSsfStream = async (alias: string) => {
+    try {
+      await adminClient.ssf.deleteReceiverStream({ alias });
+      addAlert(t("ssfDeleteStreamSuccess"), AlertVariant.success);
+      await refreshSsfProvider(alias);
+    } catch (error) {
+      addError("ssfDeleteStreamError", error);
+    }
+  };
+
+  const refreshSsfStream = async (alias: string) => {
+    try {
+      await adminClient.ssf.refreshReceiverStream({ alias });
+      addAlert(t("ssfRefreshStreamSuccess"), AlertVariant.success);
+      await refreshSsfProvider(alias);
+    } catch (error) {
+      addError("ssfRefreshStreamError", error);
+    }
+  };
+
   return (
     <>
       <DisableConfirm />
@@ -240,6 +296,37 @@ const Header = ({ onChange, value, save, toggleDeleteDialog }: HeaderProps) => {
                   </DropdownItem>,
                 ]
               : []),
+          ...(provider?.providerId === "ssf-receiver"
+            ? provider.config?.streamId
+              ? [
+                  <DropdownItem
+                    key="triggerVerification"
+                    onClick={() => triggerSsfVerification(provider.alias!)}
+                  >
+                    {t("ssfTriggerVerification")}
+                  </DropdownItem>,
+                  <DropdownItem
+                    key="refreshStream"
+                    onClick={() => refreshSsfStream(provider.alias!)}
+                  >
+                    {t("ssfRefreshStream")}
+                  </DropdownItem>,
+                  <DropdownItem
+                    key="deleteStream"
+                    onClick={() => deleteSsfStream(provider.alias!)}
+                  >
+                    {t("ssfDeleteStream")}
+                  </DropdownItem>,
+                ]
+              : [
+                  <DropdownItem
+                    key="createStream"
+                    onClick={() => createSsfStream(provider.alias!)}
+                  >
+                    {t("ssfCreateStream")}
+                  </DropdownItem>,
+                ]
+            : []),
           <Divider key="separator" />,
           <DropdownItem key="delete" onClick={() => toggleDeleteDialog()}>
             {t("delete")}
@@ -518,6 +605,7 @@ export default function DetailSettings() {
   );
   const isDefaultTrust = provider.providerId === "default-trust";
   const isOid4vp = provider.providerId === "oid4vp";
+  const isSsfReceiver = provider.providerId === "ssf-receiver";
   const isSocial = !isOIDC && !isSAML && !isOAuth2;
   const isJWTAuthorizationGrantSupported =
     (isOAuth2 || isOIDC) &&
@@ -557,7 +645,8 @@ export default function DetailSettings() {
         isKubernetes ||
         isJWTAuthorizationGrant ||
         isDefaultTrust ||
-        isOid4vp,
+        isOid4vp ||
+        isSsfReceiver,
       panel: (
         <FormAccess
           role="manage-identity-providers"
@@ -584,6 +673,44 @@ export default function DetailSettings() {
         >
           <Oid4VpSettings />
         </FormAccess>
+      ),
+    },
+    {
+      title: t("generalSettings"),
+      isHidden: !isSsfReceiver,
+      panel: (
+        <Form
+          isHorizontal
+          className="pf-v5-u-py-lg"
+          onSubmit={handleSubmit(save)}
+        >
+          <SsfReceiverSettings />
+          <FixedButtonsGroup
+            name="idp-details"
+            isSubmit
+            isDisabled={!isDirty}
+            reset={reset}
+          />
+        </Form>
+      ),
+    },
+    {
+      title: t("ssfStreamSettings"),
+      isHidden: !isSsfReceiver,
+      panel: (
+        <Form
+          isHorizontal
+          className="pf-v5-u-py-lg"
+          onSubmit={handleSubmit(save)}
+        >
+          <SsfReceiverStreamSettings />
+          <FixedButtonsGroup
+            name="idp-details"
+            isSubmit
+            isDisabled={!isDirty}
+            reset={reset}
+          />
+        </Form>
       ),
     },
     {
@@ -739,7 +866,11 @@ export default function DetailSettings() {
     {
       title: t("advancedSettings"),
       isHidden:
-        isSPIFFE || isKubernetes || isJWTAuthorizationGrant || isDefaultTrust,
+        isSPIFFE ||
+        isKubernetes ||
+        isJWTAuthorizationGrant ||
+        isDefaultTrust ||
+        isSsfReceiver,
       panel: (
         <FormAccess
           role="manage-identity-providers"
@@ -811,6 +942,7 @@ export default function DetailSettings() {
             onChange={field.onChange}
             save={save}
             toggleDeleteDialog={toggleDeleteDialog}
+            refresh={refresh}
           />
         )}
       />
@@ -834,7 +966,8 @@ export default function DetailSettings() {
               isSPIFFE ||
               isKubernetes ||
               isJWTAuthorizationGrant ||
-              isDefaultTrust
+              isDefaultTrust ||
+              isSsfReceiver
             }
             data-testid="mappers-tab"
             title={<TabTitleText>{t("mappers")}</TabTitleText>}

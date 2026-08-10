@@ -70,6 +70,7 @@ public class KeycloakOpenAPI {
 
         public static class Tags {
             public static final String TRANSMITTER = "SSF Transmitter";
+            public static final String RECEIVER = "SSF Receiver";
             private Tags() { }
         }
     }
