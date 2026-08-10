@@ -475,15 +475,24 @@ public class IdentityBrokerService implements UserAuthenticationIdentityProvider
 
     @Path("{provider_alias}/endpoint")
     public Object getEndpoint(@PathParam("provider_alias") String providerAlias) {
-        UserAuthenticationIdentityProvider<?> identityProvider;
+        IdentityProvider<?> identityProvider;
 
         try {
-            identityProvider = getIdentityProvider(session, providerAlias);
+            IdentityProviderModel identityProviderModel = getIdentityProviderModel(session, providerAlias);
+            identityProvider = getIdentityProvider(session, identityProviderModel, IdentityProvider.class);
         } catch (IdentityBrokerException e) {
             throw new NotFoundException(e.getMessage());
         }
 
-        return identityProvider.callback(realmModel, this, event);
+        if (identityProvider instanceof UserAuthenticationIdentityProvider<?> userAuthenticationIdentityProvider) {
+            return userAuthenticationIdentityProvider.callback(realmModel, this, event);
+        }
+
+        Object endpoint = identityProvider == null ? null : identityProvider.callback(realmModel, event);
+        if (endpoint == null) {
+            throw new NotFoundException("Identity Provider [" + providerAlias + "] does not expose an endpoint.");
+        }
+        return endpoint;
     }
 
     @Path("{provider_alias}/token")

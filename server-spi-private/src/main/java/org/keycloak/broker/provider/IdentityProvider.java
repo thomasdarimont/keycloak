@@ -23,6 +23,7 @@ import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
 
 import org.keycloak.broker.provider.util.IdentityProviderTypeUtil;
+import org.keycloak.events.EventBuilder;
 import org.keycloak.models.IdentityProviderModel;
 import org.keycloak.models.IdentityProviderType;
 import org.keycloak.models.KeycloakSession;
@@ -61,6 +62,19 @@ public interface IdentityProvider<C extends IdentityProviderModel> extends Provi
      */
     default boolean reloadKeys() {
         return false;
+    }
+
+    /**
+     * JAX-RS sub-resource served at {@code /realms/{realm}/broker/{alias}/endpoint} for identity providers
+     * that expose a callback endpoint without participating in user authentication, for example providers
+     * that ingest inbound security events. Providers that broker user authentication implement
+     * {@link UserAuthenticationIdentityProvider#callback(RealmModel, UserAuthenticationIdentityProvider.AuthenticationCallback, EventBuilder)}
+     * instead.
+     *
+     * @return the JAX-RS sub-resource, or {@code null} if this provider does not expose an endpoint
+     */
+    default Object callback(RealmModel realm, EventBuilder event) {
+        return null;
     }
 
     /**
