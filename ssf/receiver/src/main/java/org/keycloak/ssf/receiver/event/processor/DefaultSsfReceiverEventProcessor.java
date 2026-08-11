@@ -3,7 +3,6 @@ package org.keycloak.ssf.receiver.event.processor;
 import java.util.Map;
 import java.util.Set;
 
-import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
 
 import org.keycloak.models.KeycloakContext;
@@ -20,7 +19,6 @@ import org.keycloak.ssf.receiver.SsfReceiver;
 import org.keycloak.ssf.receiver.event.listener.SsfReceiverEventListener;
 import org.keycloak.ssf.receiver.event.parser.SecurityEventTokenParsingException;
 import org.keycloak.ssf.receiver.registration.SsfReceiverRegistrationProviderConfig;
-import org.keycloak.ssf.receiver.resources.SsfSetPushDeliveryFailureResponse;
 import org.keycloak.ssf.receiver.verification.SsfStreamVerificationException;
 import org.keycloak.ssf.receiver.verification.SsfStreamVerificationState;
 import org.keycloak.ssf.receiver.verification.SsfStreamVerificationStore;
@@ -32,20 +30,20 @@ import org.keycloak.util.JsonSerialization;
 import org.jboss.logging.Logger;
 
 /**
- * Default implementation of a {@link SsfEventProcessor}.
+ * Default implementation of a {@link SsfReceiverEventProcessor}.
  * <p>
  * Handles processing of generic SSF events by delegation to {@link SsfReceiverEventListener SsfEventListener's} .
  * SSF stream related events like the {@link SsfStreamVerificationEvent} and {@link SsfStreamUpdatedEvent} are handled directly by this processor.
  */
-public class DefaultSsfEventProcessor implements SsfEventProcessor {
+public class DefaultSsfReceiverEventProcessor implements SsfReceiverEventProcessor {
 
-    protected static final Logger LOG = Logger.getLogger(DefaultSsfEventProcessor.class);
+    protected static final Logger LOG = Logger.getLogger(DefaultSsfReceiverEventProcessor.class);
 
     protected final SsfReceiverEventListener receiverEventListener;
 
     protected final SsfStreamVerificationStore verificationStore;
 
-    public DefaultSsfEventProcessor(SsfReceiverEventListener receiverEventListener, SsfStreamVerificationStore verificationStore) {
+    public DefaultSsfReceiverEventProcessor(SsfReceiverEventListener receiverEventListener, SsfStreamVerificationStore verificationStore) {
         this.receiverEventListener = receiverEventListener;
         this.verificationStore = verificationStore;
     }
@@ -70,23 +68,23 @@ public class DefaultSsfEventProcessor implements SsfEventProcessor {
 
         int successfullyProcessedEventCounter = 0;
         for (var entry : events.entrySet()) {
-            String eventId = securityEventToken.getJti();
+            String eventTokenJti = securityEventToken.getJti();
             String securityEventType = entry.getKey();
             Object securityEventData = entry.getValue();
             try {
                 SsfEvent ssfEvent = narrowEventPayloadToSecurityEvent(securityEventType, securityEventData, securityEventToken);
 
                 LOG.debugf("Processing SSF Event. realm=%s receiver=%s jti=%s streamId=%s eventType=%s",
-                        realm.getName(), receiverAlias, securityEventToken.getJti(), receiverProviderConfig.getStreamId(), ssfEvent.getEventType());
+                        realm.getName(), receiverAlias, eventTokenJti, receiverProviderConfig.getStreamId(), ssfEvent.getEventType());
 
                 if (ssfEvent instanceof SsfStreamVerificationEvent verificationEvent) {
                     // special case: handle verification event
                     // See: https://openid.net/specs/openid-sharedsignals-framework-1_0.html#name-verification
                     if (events.size() > 1) {
                         LOG.warnf("Found more than one security event for token with verification request. realm=%s receiver=%s jti=%s streamId=%s eventType=%s",
-                                realm.getName(), receiverAlias, securityEventToken.getJti(), receiverProviderConfig.getStreamId(), ssfEvent.getEventType());
+                                realm.getName(), receiverAlias, eventTokenJti, receiverProviderConfig.getStreamId(), ssfEvent.getEventType());
                     }
-                    boolean verified = handleVerificationEvent(eventContext, verificationEvent, eventId);
+                    boolean verified = handleVerificationEvent(eventContext, verificationEvent, eventTokenJti);
                     if (verified) {
                         successfullyProcessedEventCounter++;
                         break;
@@ -94,7 +92,7 @@ public class DefaultSsfEventProcessor implements SsfEventProcessor {
                 } else if (ssfEvent instanceof SsfStreamUpdatedEvent streamUpdatedEvent) {
                     // special case: handle stream updated event, e.g. for stream enabled -> stream paused / disabled
                     // See: https://openid.net/specs/openid-sharedsignals-framework-1_0.html#name-stream-updated-event
-                    boolean streamUpdated = handleStreamUpdatedEvent(eventContext, streamUpdatedEvent, eventId, securityEventToken);
+                    boolean streamUpdated = handleStreamUpdatedEvent(eventContext, streamUpdatedEvent, eventTokenJti, securityEventToken);
                     eventContext.setProcessedSuccessfully(streamUpdated);
                     if (streamUpdated) {
                         successfullyProcessedEventCounter++;
@@ -102,7 +100,7 @@ public class DefaultSsfEventProcessor implements SsfEventProcessor {
                     }
                 } else {
                     // handle generic SSF event
-                    handleEvent(eventContext, eventId, ssfEvent);
+                    handleEvent(eventContext, eventTokenJti, ssfEvent);
                     successfullyProcessedEventCounter++;
                 }
             } catch (final SecurityEventTokenParsingException spe) {
@@ -230,11 +228,11 @@ public class DefaultSsfEventProcessor implements SsfEventProcessor {
      * Delegate generic SSF event handling to {@link SsfReceiverEventListener}.
      *
      * @param
-     * @param eventId
+     * @param eventTokenJti
      * @param event
      */
-    protected void handleEvent(SsfEventContext eventContext, String eventId, SsfEvent event) {
-        receiverEventListener.onEvent(eventContext, eventId, event);
+    protected void handleEvent(SsfEventContext eventContext, String eventTokenJti, SsfEvent event) {
+        receiverEventListener.onEvent(eventContext, eventTokenJti, event);
     }
 
 
@@ -243,7 +241,8 @@ public class DefaultSsfEventProcessor implements SsfEventProcessor {
         String expectedIssuer = receiver.getConfig() != null ? receiver.getConfig().getIssuer() : null;
 
         if (!isValidIssuer(receiver, expectedIssuer, issuer)) {
-            throw SsfSetPushDeliveryFailureResponse.newFailureResponse(Response.Status.BAD_REQUEST, SsfSetPushDeliveryFailureResponse.ERROR_INVALID_ISSUER, "Invalid issuer");
+            throw new SecurityEventTokenValidationException(
+                    SecurityEventTokenValidationException.ERROR_INVALID_ISSUER, "Invalid issuer");
         }
     }
 
@@ -258,7 +257,8 @@ public class DefaultSsfEventProcessor implements SsfEventProcessor {
         }
 
         if (!isValidAudience(receiver, expectedAudience, audience)) {
-            throw SsfSetPushDeliveryFailureResponse.newFailureResponse(Response.Status.BAD_REQUEST, SsfSetPushDeliveryFailureResponse.ERROR_INVALID_AUDIENCE, "Invalid audience");
+            throw new SecurityEventTokenValidationException(
+                    SecurityEventTokenValidationException.ERROR_INVALID_AUDIENCE, "Invalid audience");
         }
     }
 

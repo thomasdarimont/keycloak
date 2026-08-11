@@ -21,6 +21,7 @@ import org.keycloak.ssf.event.token.SsfSecurityEventToken;
 import org.keycloak.ssf.receiver.SsfReceiver;
 import org.keycloak.ssf.receiver.SsfReceiverProvider;
 import org.keycloak.ssf.receiver.event.parser.SecurityEventTokenParsingException;
+import org.keycloak.ssf.receiver.event.processor.SecurityEventTokenValidationException;
 import org.keycloak.ssf.receiver.event.processor.SsfEventContext;
 
 import org.eclipse.microprofile.openapi.annotations.Operation;
@@ -100,21 +101,30 @@ public class SsfReceiverEndpoint {
         SsfSecurityEventToken securityEventToken = parseSecurityEventToken(receiverProvider, encodedSecurityEventToken, eventContext);
 
         if (securityEventToken == null) {
-            LOG.debugf("Rejected invalid security event token. realm=%s receiverAlias=%s", realm.getName(), receiverAlias);
+            LOG.debugf("Rejected invalid security event token via push delivery. realm=%s receiverAlias=%s", realm.getName(), receiverAlias);
             throw SsfSetPushDeliveryFailureResponse.newFailureResponse(Response.Status.BAD_REQUEST,
                     SsfSetPushDeliveryFailureResponse.ERROR_INVALID_REQUEST, "Invalid security event token");
         }
 
         // Security Event Token is parsed and signature validated from here on
-        LOG.debugf("Ingesting security event token. realm=%s receiverAlias=%s jti=%s", realm.getName(), receiverAlias, securityEventToken.getJti());
+        LOG.debugf("Ingesting security event token via push delivery. realm=%s receiverAlias=%s jti=%s", realm.getName(), receiverAlias, securityEventToken.getJti());
 
         eventContext.setSecurityEventToken(securityEventToken);
 
-        // Validate SET claims (issuer, audience) against the receiver configuration
-        // before any contained event is handled.
-        receiverProvider.validateSecurityEventToken(securityEventToken, eventContext);
+        try {
+            // Validate SET claims (issuer, audience) against the receiver configuration
+            // before any contained event is handled.
+            receiverProvider.validateSecurityEventToken(securityEventToken, eventContext);
 
-        handleEvents(receiverProvider, securityEventToken, eventContext);
+            handleEvents(receiverProvider, securityEventToken, eventContext);
+        } catch (SecurityEventTokenValidationException validationException) {
+            LOG.debugf("Rejected security event token via push delivery. realm=%s receiverAlias=%s jti=%s error=%s",
+                    realm.getName(), receiverAlias, securityEventToken.getJti(), validationException.getErrorCode());
+            // translate the transport-agnostic validation failure into an
+            // RFC 8935 §2.3 push delivery failure response
+            throw SsfSetPushDeliveryFailureResponse.newFailureResponse(Response.Status.BAD_REQUEST,
+                    validationException.getErrorCode(), validationException.getMessage());
+        }
 
         if (!eventContext.isProcessedSuccessfully()) {
             // See 2.3. Failure Response https://www.rfc-editor.org/rfc/rfc8935.html#section-2.3

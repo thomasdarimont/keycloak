@@ -5,7 +5,7 @@ import org.keycloak.ssf.event.token.SsfSecurityEventToken;
 /**
  * Processor for the SsfEvents contained in a {@link SsfEventContext}.
  */
-public interface SsfEventProcessor {
+public interface SsfReceiverEventProcessor {
 
     void processEvents(SsfSecurityEventToken securityEventToken, SsfEventContext eventContext);
 

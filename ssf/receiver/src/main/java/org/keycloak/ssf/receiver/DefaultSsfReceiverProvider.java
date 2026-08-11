@@ -6,9 +6,9 @@ import org.keycloak.ssf.receiver.event.listener.DefaultSsfReceiverEventListener;
 import org.keycloak.ssf.receiver.event.listener.SsfReceiverEventListener;
 import org.keycloak.ssf.receiver.event.parser.DefaultSsfSecurityEventTokenParser;
 import org.keycloak.ssf.receiver.event.parser.SsfSecurityEventTokenParser;
-import org.keycloak.ssf.receiver.event.processor.DefaultSsfEventProcessor;
+import org.keycloak.ssf.receiver.event.processor.DefaultSsfReceiverEventProcessor;
 import org.keycloak.ssf.receiver.event.processor.SsfEventContext;
-import org.keycloak.ssf.receiver.event.processor.SsfEventProcessor;
+import org.keycloak.ssf.receiver.event.processor.SsfReceiverEventProcessor;
 import org.keycloak.ssf.receiver.transmitter.DefaultSsfStreamManagementClient;
 import org.keycloak.ssf.receiver.transmitter.DefaultSsfTransmitterClient;
 import org.keycloak.ssf.receiver.transmitter.SsfStreamManagementClient;
@@ -24,7 +24,7 @@ public class DefaultSsfReceiverProvider implements SsfReceiverProvider {
 
     protected SsfSecurityEventTokenParser securityEventTokenParser;
 
-    protected SsfEventProcessor eventProcessor;
+    protected SsfReceiverEventProcessor eventProcessor;
 
     protected SsfReceiverEventListener eventListener;
 
@@ -47,9 +47,9 @@ public class DefaultSsfReceiverProvider implements SsfReceiverProvider {
         return securityEventTokenParser;
     }
 
-    protected SsfEventProcessor getSecurityEventProcessor() {
+    protected SsfReceiverEventProcessor getSecurityEventProcessor() {
         if (eventProcessor == null) {
-            eventProcessor = new DefaultSsfEventProcessor(
+            eventProcessor = new DefaultSsfReceiverEventProcessor(
                     getEventListener(),
                     getVerificationStore()
             );
@@ -86,17 +86,28 @@ public class DefaultSsfReceiverProvider implements SsfReceiverProvider {
     @Override
     public SsfSecurityEventToken parseSecurityEventToken(String encodedSecurityEventToken, SsfEventContext eventContext) {
         var parser = getSsfEventParser();
+        if (parser == null) {
+            return null;
+        }
         return parser.parseSecurityEventToken(encodedSecurityEventToken, eventContext.getReceiver());
     }
 
     @Override
     public void validateSecurityEventToken(SsfSecurityEventToken securityEventToken, SsfEventContext eventContext) {
-        eventProcessor().validateSecurityEventToken(securityEventToken, eventContext);
+        SsfReceiverEventProcessor eventedProcessor = eventProcessor();
+        if (eventedProcessor == null) {
+            return;
+        }
+        eventedProcessor.validateSecurityEventToken(securityEventToken, eventContext);
     }
 
     @Override
     public void processEvents(SsfSecurityEventToken securityEventToken, SsfEventContext eventContext) {
-        eventProcessor().processEvents(securityEventToken, eventContext);
+        SsfReceiverEventProcessor eventedProcessor = eventProcessor();
+        if (eventedProcessor == null) {
+            return;
+        }
+        eventedProcessor.processEvents(securityEventToken, eventContext);
     }
 
     @Override
@@ -111,7 +122,7 @@ public class DefaultSsfReceiverProvider implements SsfReceiverProvider {
         return verificationStore;
     }
 
-    public SsfEventProcessor eventProcessor() {
+    public SsfReceiverEventProcessor eventProcessor() {
         return getSecurityEventProcessor();
     }
 

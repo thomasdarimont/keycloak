@@ -36,11 +36,11 @@ public class DefaultSsfReceiverEventListener implements SsfReceiverEventListener
     }
 
     @Override
-    public void onEvent(SsfEventContext eventContext, String eventId, SsfEvent event) {
+    public void onEvent(SsfEventContext eventContext, String eventTokenJti, SsfEvent event) {
         String eventType = event.getEventType();
         SubjectId subjectId = resolveSubjectId(eventContext, event);
-        LOG.debugf("SSF event received. eventId=%s eventType=%s eventAlias=%s subjectId=%s",
-                eventId, eventType, event.getAlias(), subjectId);
+        LOG.debugf("SSF event received. jti=%s eventType=%s eventAlias=%s subjectId=%s",
+                eventTokenJti, eventType, event.getAlias(), subjectId);
 
         handleSsfEvent(eventContext, event, subjectId);
     }
