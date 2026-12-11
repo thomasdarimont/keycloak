@@ -24,7 +24,7 @@ public class SecurityEventTokenValidationException extends SsfException {
     }
 
     public SecurityEventTokenValidationException(String errorCode, String message) {
-        this(message, errorCode, null);
+        this(errorCode, message, null);
     }
 
     public String getErrorCode() {

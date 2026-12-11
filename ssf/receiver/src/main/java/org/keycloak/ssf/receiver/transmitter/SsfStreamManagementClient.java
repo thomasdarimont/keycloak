@@ -2,10 +2,10 @@ package org.keycloak.ssf.receiver.transmitter;
 
 import java.util.List;
 
+import org.keycloak.ssf.receiver.SsfReceiver;
 import org.keycloak.ssf.stream.CreateStreamRequest;
 import org.keycloak.ssf.stream.SsfStreamRepresentation;
 import org.keycloak.ssf.stream.StreamStatus;
-import org.keycloak.ssf.receiver.SsfReceiver;
 
 /**
  * Client for the Stream Management API of a remote SSF Transmitter, see SSF 1.0 §7.1.1.
