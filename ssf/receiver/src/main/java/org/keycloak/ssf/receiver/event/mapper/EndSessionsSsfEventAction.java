@@ -1,19 +1,13 @@
 package org.keycloak.ssf.receiver.event.mapper;
 
-import java.io.IOException;
 import java.util.List;
 
-import org.keycloak.events.Details;
-import org.keycloak.events.EventBuilder;
 import org.keycloak.events.EventType;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RealmModel;
 import org.keycloak.models.UserModel;
 import org.keycloak.models.UserSessionModel;
 import org.keycloak.ssf.event.SsfEvent;
-import org.keycloak.ssf.event.token.SsfSecurityEventToken;
-import org.keycloak.ssf.receiver.event.processor.SsfEventContext;
-import org.keycloak.util.JsonSerialization;
 
 import org.jboss.logging.Logger;
 
@@ -54,12 +48,11 @@ public class EndSessionsSsfEventAction implements SsfEventAction {
             return;
         }
 
-        EventBuilder eventBuilder = new EventBuilder(realm, session);
         boolean recordUserEvent = isUserEventRecordingEnabled(realm, EventType.USER_SESSION_DELETED);
         for (var userSession : userSessions) {
             session.sessions().removeUserSession(realm, userSession);
             if (recordUserEvent) {
-                fireUserEvent(context, ssfEvent, userSession, eventBuilder, user);
+                fireUserEvent(context, userSession, user);
             }
         }
 
@@ -74,33 +67,10 @@ public class EndSessionsSsfEventAction implements SsfEventAction {
         return true;
     }
 
-    protected void fireUserEvent(SsfEventActionContext context, SsfEvent ssfEvent, UserSessionModel userSession, EventBuilder eventBuilder, UserModel user) {
-
-        SsfEventContext eventContext = context.getEventContext();
-        SsfSecurityEventToken securityEventToken = eventContext.getSecurityEventToken();
-        eventBuilder.event(EventType.USER_SESSION_DELETED)
-                .user(user)
+    protected void fireUserEvent(SsfEventActionContext context, UserSessionModel userSession, UserModel user) {
+        context.newUserEvent(EventType.USER_SESSION_DELETED, user.getId())
                 .session(userSession.getId())
-                .detail(Details.REASON, "user_session_revoked")
-                .detail("ssf_set_jti", securityEventToken.getJti())
-                .detail("ssf_set_txn", securityEventToken.getTxn())
-                .detail("ssf_set_event_type", ssfEvent.getEventType())
-                // the local alias of the event type, omitted if it has none
-                .detail("ssf_set_event_alias", context.getEventAlias())
-                .detail("ssf_set_issuer", securityEventToken.getIss())
-                .detail("ssf_set_event", writeAsString(ssfEvent, "SecurityEvent"))
-                .detail("ssf_set_sub_id", writeAsString(securityEventToken.getSubjectId(), "SubjectId"))
-                .detail("ssf_receiver_alias", eventContext.getReceiver().getConfig().getAlias())
                 .success();
-    }
-
-    protected String writeAsString(Object value, String description) {
-        try {
-            return JsonSerialization.writeValueAsString(value);
-        } catch (IOException e) {
-            LOG.warn("Failed to serialize " + description, e);
-            return "Failed to serialize " + description;
-        }
     }
 
     protected boolean isUserEventRecordingEnabled(RealmModel realm, EventType eventType) {

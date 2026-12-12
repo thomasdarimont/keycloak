@@ -1,6 +1,5 @@
 package org.keycloak.ssf.receiver.event.listener;
 
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -20,7 +19,6 @@ import org.keycloak.ssf.receiver.event.mapper.SsfEventMapper;
 import org.keycloak.ssf.receiver.event.mapper.SsfEventMappers;
 import org.keycloak.ssf.receiver.event.processor.SsfEventContext;
 import org.keycloak.ssf.subject.SubjectId;
-import org.keycloak.util.JsonSerialization;
 
 import org.jboss.logging.Logger;
 
@@ -116,8 +114,6 @@ public class DefaultSsfReceiverEventListener implements SsfReceiverEventListener
     protected void recordEvent(List<SsfEventActionContext> actionContexts) {
 
         SsfEventActionContext first = actionContexts.get(0);
-        SsfSecurityEventToken securityEventToken = first.getEventContext().getSecurityEventToken();
-
         String mapperNames = actionContexts.stream()
                 .map(context -> context.getMapper().getName())
                 .collect(Collectors.joining(","));
@@ -125,24 +121,9 @@ public class DefaultSsfReceiverEventListener implements SsfReceiverEventListener
                 .map(context -> context.getMapper().getConfig().get(SsfEventMapper.ACTION))
                 .collect(Collectors.joining(","));
 
-        EventBuilder eventBuilder = new EventBuilder(first.getRealm(), session)
-                .event(SsfReceiverEventTypes.SSF_EVENT_RECEIVED)
-                .detail("ssf_set_event_type", first.getEvent().getEventType())
-                // the local alias of the event type, omitted if it has none
-                .detail("ssf_set_event_alias", first.getEventAlias())
-                .detail("ssf_receiver_alias", first.getMapper().getIdentityProviderAlias())
-                .detail("ssf_mappers", mapperNames)
+        EventBuilder eventBuilder = first.newEvent(SsfReceiverEventTypes.SSF_EVENT_RECEIVED)
+                .detail("ssf_event_mappers", mapperNames)
                 .detail("ssf_actions", actionIds);
-
-        if (securityEventToken != null) {
-            eventBuilder.detail("ssf_set_jti", securityEventToken.getJti())
-                    .detail("ssf_set_txn", securityEventToken.getTxn())
-                    .detail("ssf_set_issuer", securityEventToken.getIss());
-        }
-
-        if (first.getSubjectId() != null) {
-            eventBuilder.detail("ssf_set_sub_id", writeAsString(first.getSubjectId()));
-        }
 
         // resolved before the first recording mapper ran, a later action may have deleted the user
         UserModel user = first.resolveUser();
@@ -151,15 +132,6 @@ public class DefaultSsfReceiverEventListener implements SsfReceiverEventListener
         }
 
         eventBuilder.success();
-    }
-
-    protected String writeAsString(Object value) {
-        try {
-            return JsonSerialization.writeValueAsString(value);
-        } catch (IOException e) {
-            LOG.warn("Failed to serialize " + value.getClass().getSimpleName(), e);
-            return null;
-        }
     }
 
     /**

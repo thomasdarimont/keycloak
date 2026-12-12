@@ -30,6 +30,7 @@ import org.keycloak.representations.idm.EventRepresentation;
 import org.keycloak.representations.idm.FederatedIdentityRepresentation;
 import org.keycloak.representations.idm.IdentityProviderMapperRepresentation;
 import org.keycloak.representations.idm.IdentityProviderRepresentation;
+import org.keycloak.representations.idm.RealmEventsConfigRepresentation;
 import org.keycloak.representations.idm.UserRepresentation;
 import org.keycloak.representations.workflows.WorkflowRepresentation;
 import org.keycloak.representations.workflows.WorkflowStepRepresentation;
@@ -196,13 +197,24 @@ public class SsfBrokeredSessionRevocationTests {
     @Test
     public void testLogoutAtIdpRevokesBrokeredSession() {
 
+        // USER_SESSION_DELETED is not saved by default
+        RealmEventsConfigRepresentation eventsConfig = appRealm.admin().getRealmEventsConfig();
+        if (!eventsConfig.getEnabledEventTypes().contains(EventType.USER_SESSION_DELETED.name())) {
+            eventsConfig.getEnabledEventTypes().add(EventType.USER_SESSION_DELETED.name());
+            appRealm.admin().updateRealmEventsConfig(eventsConfig);
+        }
+
         loginViaBroker(USER_LOGOUT);
         Assertions.assertEquals(1, appSessionCount(USER_LOGOUT), "brokered login should create a session in the app realm");
+        String appUserId = userByUsername(appRealm, USER_LOGOUT).toRepresentation().getId();
 
         // admin "sign out" of all sessions of the user in the IdP realm -> CAEP session-revoked
         idpUser(USER_LOGOUT).logout();
 
         awaitNoAppSessions(USER_LOGOUT);
+
+        // the removed session is audited with the same details as the other changes made for SSF events
+        assertUserChangeRecorded(EventType.USER_SESSION_DELETED, appUserId, eventMapper(CaepSessionRevoked.TYPE), null);
     }
 
     @Test
@@ -432,7 +444,7 @@ public class SsfBrokeredSessionRevocationTests {
                         Assertions.assertEquals("RiscAccountDisabled", details.get("ssf_set_event_alias"));
                         Assertions.assertEquals(IgnoreSsfEventAction.ID, details.get("ssf_actions"));
                         Assertions.assertEquals(SSF_RECEIVER_ALIAS, details.get("ssf_receiver_alias"));
-                        Assertions.assertEquals(mapper.getName(), details.get("ssf_mappers"));
+                        Assertions.assertEquals(mapper.getName(), details.get("ssf_event_mappers"));
                     });
 
             // the event was only recorded, the session is untouched
@@ -472,7 +484,7 @@ public class SsfBrokeredSessionRevocationTests {
                     List.of(SsfReceiverEventTypes.SSF_EVENT_RECEIVED.name()), null, appUserId, null, null, null, null, null);
             Assertions.assertEquals(1, events.size());
             Map<String, String> details = events.get(0).getDetails();
-            Assertions.assertEquals(endSessions.getName() + ",account-disabled-audit", details.get("ssf_mappers"));
+            Assertions.assertEquals(endSessions.getName() + ",account-disabled-audit", details.get("ssf_event_mappers"));
             Assertions.assertEquals(EndSessionsSsfEventAction.ID + "," + IgnoreSsfEventAction.ID, details.get("ssf_actions"));
         } finally {
             addedMapperIds.forEach(mapperId -> appRealm.admin().identityProviders().get(SSF_RECEIVER_ALIAS).delete(mapperId));
@@ -989,9 +1001,10 @@ public class SsfBrokeredSessionRevocationTests {
         Map<String, String> details = events.get(0).getDetails();
         // the generic event type says what happened, the reason what caused it
         Assertions.assertEquals("ssf_event", details.get(Details.REASON));
-        Assertions.assertEquals(mapper.getName(), details.get("ssf_mapper"));
+        Assertions.assertEquals(mapper.getName(), details.get("ssf_event_mapper"));
         Assertions.assertEquals(SSF_RECEIVER_ALIAS, details.get("ssf_receiver_alias"));
         Assertions.assertNotNull(details.get("ssf_set_jti"));
+        Assertions.assertNotNull(details.get("ssf_set_event"));
         Assertions.assertEquals(identityProvider, details.get(Details.IDENTITY_PROVIDER));
     }
 

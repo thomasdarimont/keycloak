@@ -205,22 +205,20 @@ public class SsfEventActionContext {
     }
 
     /**
-     * Creates a Keycloak user event of the given type for a change this action made to the given
-     * user, with details that trace the change back to the SSF event and the mapper that caused it.
-     * The detail {@link Details#REASON} states that an SSF event caused the change.
+     * Creates a Keycloak event of the given type with the details that describe the received SSF
+     * event: its type, alias and content, the identifiers, issuer and subject of the SET and the
+     * receiver. All events recorded for an SSF event share these details.
      * The caller adds further details and completes it with {@link EventBuilder#success()}.
      */
-    public EventBuilder newUserEvent(EventType eventType, String userId) {
+    public EventBuilder newEvent(EventType eventType) {
 
         EventBuilder eventBuilder = new EventBuilder(getRealm(), getSession())
                 .event(eventType)
-                .user(userId)
-                .detail(Details.REASON, REASON_SSF_EVENT)
+                .detail("ssf_receiver_alias", mapper.getIdentityProviderAlias())
                 .detail("ssf_set_event_type", event.getEventType())
                 // the local alias of the event type, omitted if it has none
                 .detail("ssf_set_event_alias", getEventAlias())
-                .detail("ssf_receiver_alias", mapper.getIdentityProviderAlias())
-                .detail("ssf_mapper", mapper.getName());
+                .detail("ssf_set_event", writeAsString(event));
 
         SsfSecurityEventToken securityEventToken = eventContext.getSecurityEventToken();
         if (securityEventToken != null) {
@@ -230,13 +228,32 @@ public class SsfEventActionContext {
         }
 
         if (subjectId != null) {
-            try {
-                eventBuilder.detail("ssf_set_sub_id", JsonSerialization.writeValueAsString(subjectId));
-            } catch (IOException e) {
-                LOG.warn("Failed to serialize SubjectId", e);
-            }
+            eventBuilder.detail("ssf_set_sub_id", writeAsString(subjectId));
         }
 
         return eventBuilder;
+    }
+
+    /**
+     * Creates a Keycloak user event of the given type for a change this action made to the given
+     * user. In addition to the details of {@link #newEvent(EventType)}, the detail
+     * {@link Details#REASON} states that an SSF event caused the change and {@code ssf_event_mapper}
+     * names the mapper whose action made it.
+     * The caller adds further details and completes it with {@link EventBuilder#success()}.
+     */
+    public EventBuilder newUserEvent(EventType eventType, String userId) {
+        return newEvent(eventType)
+                .user(userId)
+                .detail(Details.REASON, REASON_SSF_EVENT)
+                .detail("ssf_event_mapper", mapper.getName());
+    }
+
+    protected String writeAsString(Object value) {
+        try {
+            return JsonSerialization.writeValueAsString(value);
+        } catch (IOException e) {
+            LOG.warn("Failed to serialize " + value.getClass().getSimpleName(), e);
+            return null;
+        }
     }
 }
