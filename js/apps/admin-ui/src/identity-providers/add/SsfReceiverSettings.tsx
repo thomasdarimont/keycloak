@@ -1,3 +1,4 @@
+import { DefaultSwitchControl } from "../../components/SwitchControl";
 import {
   HelpItem,
   KeycloakSelect,
@@ -26,9 +27,11 @@ const toEventList = (value?: string) =>
 /**
  * Multi-select over the SSF event type aliases known to the server's event registry.
  * Custom event type URIs can still be added by typing them into the filter.
- * The selection is stored as a comma-separated string in {@code config.supportedEventTypes}.
+ * The selection is sent as a comma-separated string in {@code config.initialEventTypes}
+ * when the receiver is created. The server creates an SSF event mapper for each selected
+ * event type and drops the selection, afterwards the events are managed via the mappers.
  */
-const SsfEventsRequestedSelect = () => {
+const SsfInitialEventsSelect = () => {
   const { adminClient } = useAdminClient();
   const { t } = useTranslation();
   const { control } = useFormContext();
@@ -45,17 +48,17 @@ const SsfEventsRequestedSelect = () => {
 
   return (
     <FormGroup
-      label={t("ssfEventsRequested")}
+      label={t("ssfInitialEvents")}
       labelIcon={
         <HelpItem
-          helpText={t("ssfReceiverSupportedEventsHelp")}
-          fieldLabelId="ssfEventsRequested"
+          helpText={t("ssfInitialEventsHelp")}
+          fieldLabelId="ssfInitialEvents"
         />
       }
       fieldId="kc-ssf-events-requested"
     >
       <Controller
-        name="config.supportedEventTypes"
+        name="config.initialEventTypes"
         defaultValue=""
         control={control}
         render={({ field }) => {
@@ -81,7 +84,7 @@ const SsfEventsRequestedSelect = () => {
                 expandedText: t("hide"),
                 collapsedText: t("showRemaining"),
               }}
-              typeAheadAriaLabel={t("ssfEventsRequested")}
+              typeAheadAriaLabel={t("ssfInitialEvents")}
               onToggle={setEventsOpen}
               isOpen={eventsOpen}
               selections={selected}
@@ -139,7 +142,14 @@ const SsfPushEndpointUrl = () => {
   );
 };
 
-export const SsfReceiverSettings = () => {
+type SsfReceiverSettingsProps = {
+  /** Whether the settings are shown for a receiver that is about to be created. */
+  create?: boolean;
+};
+
+export const SsfReceiverSettings = ({
+  create = false,
+}: SsfReceiverSettingsProps) => {
   const { t } = useTranslation();
 
   const transmitterAuthMethod = useWatch({
@@ -149,6 +159,10 @@ export const SsfReceiverSettings = () => {
 
   const deliveryMethod = useWatch({
     name: "config.deliveryMethod",
+  });
+
+  const linkedIdentityProviderAlias = useWatch({
+    name: "config.linkedIdentityProviderAlias",
   });
 
   return (
@@ -197,6 +211,10 @@ export const SsfReceiverSettings = () => {
           {
             key: "CLIENT_CREDENTIALS",
             value: t("ssfTransmitterAuthMethod.clientCredentials"),
+          },
+          {
+            key: "LINKED_IDENTITY_PROVIDER",
+            value: t("ssfTransmitterAuthMethod.linkedIdentityProvider"),
           },
         ]}
         controller={{ defaultValue: "STATIC_TOKEN" }}
@@ -251,13 +269,45 @@ export const SsfReceiverSettings = () => {
         </>
       )}
 
+      {/* The client of the linked identity provider is used, only the scope differs from logins. */}
+      {transmitterAuthMethod === "LINKED_IDENTITY_PROVIDER" && (
+        <TextControl
+          name="config.scope"
+          label={t("ssfScope")}
+          labelIcon={t("ssfScopeHelp")}
+          rules={{}}
+        />
+      )}
+
       <TextControl
         name="config.streamAudience"
         label={t("ssfStreamAudience")}
         labelIcon={t("ssfStreamAudienceHelp")}
       />
 
-      <SsfEventsRequestedSelect />
+      <TextControl
+        name="config.linkedIdentityProviderAlias"
+        label={t("ssfLinkedIdentityProvider")}
+        labelIcon={t("ssfLinkedIdentityProviderHelp")}
+        rules={{
+          required:
+            transmitterAuthMethod === "LINKED_IDENTITY_PROVIDER"
+              ? t("required")
+              : false,
+        }}
+      />
+
+      {linkedIdentityProviderAlias && (
+        <DefaultSwitchControl
+          name="config.restrictToLinkedIdentityProvider"
+          label={t("ssfRestrictToLinkedIdentityProvider")}
+          labelIcon={t("ssfRestrictToLinkedIdentityProviderHelp")}
+          defaultValue="true"
+          stringify
+        />
+      )}
+
+      {create && <SsfInitialEventsSelect />}
 
       <SelectControl
         name="config.deliveryMethod"

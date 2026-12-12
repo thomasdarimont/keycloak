@@ -19,6 +19,13 @@ import { toIdentityProviders } from "../routes/IdentityProviders";
 import { SsfReceiverSettings } from "./SsfReceiverSettings";
 import { SsfReceiverStreamSettings } from "./SsfReceiverStreamSettings";
 
+const SUGGESTED_INITIAL_EVENT_TYPES = [
+  "CaepSessionRevoked",
+  "CaepCredentialChange",
+  "RiscAccountDisabled",
+  "RiscAccountPurged",
+];
+
 export default function AddSsfReceiver() {
   const { adminClient } = useAdminClient();
 
@@ -27,7 +34,12 @@ export default function AddSsfReceiver() {
   const id = "ssf-receiver";
 
   const form = useForm<IdentityProviderRepresentation>({
-    defaultValues: { alias: id },
+    defaultValues: {
+      alias: id,
+      // suggested selection: the events after which sessions established through the
+      // transmitter can no longer be trusted
+      config: { initialEventTypes: SUGGESTED_INITIAL_EVENT_TYPES.join(",") },
+    },
     mode: "onChange",
   });
   const {
@@ -45,7 +57,7 @@ export default function AddSsfReceiver() {
         providerId: id,
       });
       addAlert(t("createIdentityProviderSuccess"), AlertVariant.success);
-      navigate(
+      void navigate(
         toIdentityProvider({
           realm,
           providerId: id,
@@ -68,7 +80,7 @@ export default function AddSsfReceiver() {
             isHorizontal
             onSubmit={handleSubmit(onSubmit)}
           >
-            <SsfReceiverSettings />
+            <SsfReceiverSettings create />
             <Title headingLevel="h2" size="xl" className="kc-form-panel__title">
               {t("ssfStreamSettings")}
             </Title>

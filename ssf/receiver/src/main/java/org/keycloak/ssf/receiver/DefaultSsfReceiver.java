@@ -7,7 +7,10 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
+import jakarta.ws.rs.core.Response;
+
 import org.keycloak.common.util.SecretGenerator;
+import org.keycloak.common.util.Time;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.KeycloakSessionFactory;
 import org.keycloak.models.RealmModel;
@@ -17,8 +20,11 @@ import org.keycloak.ssf.Ssf;
 import org.keycloak.ssf.SsfException;
 import org.keycloak.ssf.event.SsfEventRegistry;
 import org.keycloak.ssf.metadata.TransmitterMetadata;
+import org.keycloak.ssf.receiver.event.mapper.SsfEventMapper;
+import org.keycloak.ssf.receiver.event.mapper.SsfEventMappers;
 import org.keycloak.ssf.receiver.registration.SsfReceiverRegistrationProviderConfig;
 import org.keycloak.ssf.receiver.transmitter.SsfStreamManagementClient;
+import org.keycloak.ssf.receiver.transmitter.SsfStreamManagementException;
 import org.keycloak.ssf.receiver.transmitter.SsfTransmitterClient;
 import org.keycloak.ssf.receiver.verification.SsfStreamVerificationState;
 import org.keycloak.ssf.receiver.verification.SsfStreamVerificationStore;
@@ -142,6 +148,14 @@ public class DefaultSsfReceiver implements SsfReceiver {
             throw new SsfException("Receiver already has a stream configured: " + receiverProviderConfig.getStreamId());
         }
 
+        Set<String> requestedEventTypes = requestedEventTypes();
+        if (requestedEventTypes.isEmpty()) {
+            // a stream that requests no events would be created successfully and then silently do nothing
+            throw new SsfStreamManagementException(
+                    "The receiver has no SSF event mappers. Add at least one mapper for the events to handle before creating the stream.",
+                    Response.Status.BAD_REQUEST.getStatusCode());
+        }
+
         // Generate a push authorization secret if none was configured, so ad-hoc created
         // streams never leave the push endpoint protected by the SET signature alone.
         String pushAuthorizationHeader = receiverProviderConfig.getPushAuthorizationHeader();
@@ -152,7 +166,7 @@ public class DefaultSsfReceiver implements SsfReceiver {
 
         CreateStreamRequest createStreamRequest = new CreateStreamRequest();
         createStreamRequest.setDescription(createStreamDescription());
-        createStreamRequest.setEventsRequested(requestedEventTypes());
+        createStreamRequest.setEventsRequested(requestedEventTypes);
         PushDeliveryMethodRepresentation delivery = new PushDeliveryMethodRepresentation(
                 getPushEndpointUri(),
                 // The wire value carries the Bearer prefix, the config value is the bare token.
@@ -209,6 +223,130 @@ public class DefaultSsfReceiver implements SsfReceiver {
         return stream;
     }
 
+    @Override
+    public SsfStreamRepresentation syncStream() {
+
+        String streamId = receiverProviderConfig.getStreamId();
+        if (isBlank(streamId)) {
+            throw new SsfException("Receiver has no stream configured: " + receiverProviderConfig.getAlias());
+        }
+
+        if (!receiverProviderConfig.isKeycloakManagedStream()) {
+            throw new SsfStreamManagementException(
+                    "The stream was not created by Keycloak. Change the events requested by the stream at the transmitter and refresh the stream.",
+                    Response.Status.CONFLICT.getStatusCode());
+        }
+
+        Set<String> requestedEventTypes = requestedEventTypes();
+        if (requestedEventTypes.isEmpty()) {
+            throw new SsfStreamManagementException(
+                    "The receiver has no SSF event mappers. Add at least one mapper for the events to handle, or delete the stream.",
+                    Response.Status.BAD_REQUEST.getStatusCode());
+        }
+
+        SsfStreamRepresentation stream = receiverProvider.streamManagementClient()
+                .updateStreamEventsRequested(this, streamId, requestedEventTypes);
+
+        applyStreamState(stream, requestedEventTypes);
+        refreshStreamStatus();
+        session.identityProviders().update(receiverProviderConfig);
+
+        RealmModel realm = session.getContext().getRealm();
+        LOG.debugf("Synced events requested by stream with event mappers. realm=%s receiver=%s streamId=%s eventTypes=%s",
+                realm.getName(), receiverProviderConfig.getAlias(), streamId, requestedEventTypes);
+
+        return stream;
+    }
+
+    @Override
+    public SsfReceiverStreamSyncStatus getStreamSyncStatus() {
+
+        SsfEventRegistry registry = SsfEventRegistry.of(session);
+
+        String streamId = receiverProviderConfig.getStreamId();
+        boolean hasStream = !isBlank(streamId);
+        Set<String> requested = storedEventTypes(receiverProviderConfig.getStreamEventsRequested(), registry);
+        Set<String> delivered = storedEventTypes(receiverProviderConfig.getStreamEventsDelivered(), registry);
+        // e.g. an externally created stream whose state was never refreshed
+        boolean streamStateKnown = !requested.isEmpty() || !delivered.isEmpty();
+
+        SsfReceiverStreamSyncStatus status = new SsfReceiverStreamSyncStatus();
+        status.setStreamId(hasStream ? streamId : null);
+        status.setKeycloakManaged(receiverProviderConfig.isKeycloakManagedStream());
+        status.setLastRefreshedAt(receiverProviderConfig.getStreamLastRefreshedAt());
+
+        String linkedAlias = receiverProviderConfig.getLinkedIdentityProviderAlias();
+        status.setLinkedIdentityProviderAlias(linkedAlias);
+        status.setLinkedIdentityProviderMissing(linkedAlias != null && session.identityProviders().getByAlias(linkedAlias) == null);
+
+        Set<String> handled = new LinkedHashSet<>();
+        // in execution order, which is also the order of the mappers in the returned status
+        SsfEventMappers.getInExecutionOrder(session, receiverProviderConfig.getAlias()).forEach(mapper -> {
+            SsfEventMapper eventMapper = SsfEventMappers.getEventMapper(session, mapper);
+
+            SsfReceiverStreamSyncStatus.MapperStatus mapperStatus = new SsfReceiverStreamSyncStatus.MapperStatus();
+            mapperStatus.setName(mapper.getName());
+            mapperStatus.setPriority(eventMapper.getPriority(mapper));
+
+            SsfReceiverStreamSyncStatus.State mapperState = hasStream
+                    ? SsfReceiverStreamSyncStatus.State.DELIVERED : SsfReceiverStreamSyncStatus.State.NO_STREAM;
+            for (String eventType : eventMapper.getHandledEventTypes(mapper, registry)) {
+                handled.add(eventType);
+
+                SsfReceiverStreamSyncStatus.State eventState;
+                if (!hasStream) {
+                    eventState = SsfReceiverStreamSyncStatus.State.NO_STREAM;
+                } else if (!streamStateKnown) {
+                    eventState = SsfReceiverStreamSyncStatus.State.UNKNOWN;
+                } else if (!requested.contains(eventType)) {
+                    eventState = SsfReceiverStreamSyncStatus.State.PENDING_SYNC;
+                    status.getNotRequested().add(eventType);
+                } else if (!delivered.contains(eventType)) {
+                    eventState = SsfReceiverStreamSyncStatus.State.NOT_DELIVERED;
+                    status.getNotDelivered().add(eventType);
+                } else {
+                    eventState = SsfReceiverStreamSyncStatus.State.DELIVERED;
+                }
+
+                mapperStatus.getEventTypes().put(eventType, eventState);
+                if (eventState.compareTo(mapperState) > 0) {
+                    mapperState = eventState;
+                }
+            }
+            mapperStatus.setState(mapperState);
+            status.getMappers().put(mapper.getId(), mapperStatus);
+        });
+
+        if (hasStream && streamStateKnown) {
+            requested.stream().filter(eventType -> !handled.contains(eventType)).forEach(status.getRequestedWithoutMapper()::add);
+        }
+
+        status.setInSync(hasStream && streamStateKnown
+                && status.getNotRequested().isEmpty() && status.getRequestedWithoutMapper().isEmpty());
+
+        return status;
+    }
+
+    /**
+     * Parses a persisted, comma-separated event type list (aliases or full event type URIs) into
+     * full event type URIs.
+     */
+    protected Set<String> storedEventTypes(String stored, SsfEventRegistry registry) {
+        Set<String> eventTypes = new LinkedHashSet<>();
+        if (isBlank(stored)) {
+            return eventTypes;
+        }
+        for (String aliasOrEventType : stored.split(",")) {
+            String trimmed = aliasOrEventType.trim();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            String eventType = registry != null ? registry.resolveEventTypeForAlias(trimmed) : null;
+            eventTypes.add(eventType != null ? eventType : trimmed);
+        }
+        return eventTypes;
+    }
+
     /**
      * {@inheritDoc}
      * <p>
@@ -231,6 +369,7 @@ public class DefaultSsfReceiver implements SsfReceiver {
         receiverProviderConfig.setStreamEventsRequested(null);
         receiverProviderConfig.setStreamEventsSupported(null);
         receiverProviderConfig.setStreamStatus(null);
+        receiverProviderConfig.setStreamLastRefreshedAt(null);
 
         session.identityProviders().update(receiverProviderConfig);
 
@@ -254,6 +393,8 @@ public class DefaultSsfReceiver implements SsfReceiver {
         receiverProviderConfig.setStreamEventsRequested(joinEventTypesAsAliases(eventsRequested));
         receiverProviderConfig.setStreamEventsDelivered(joinEventTypesAsAliases(urisToStrings(stream.getEventsDelivered())));
         receiverProviderConfig.setStreamEventsSupported(joinEventTypesAsAliases(urisToStrings(stream.getEventsSupported())));
+
+        receiverProviderConfig.setStreamLastRefreshedAt((long) Time.currentTime());
 
         // The transmitter assigns the aud claim of the stream, adopt it if none was configured.
         String audience = audienceToString(stream.getAudience());
@@ -287,35 +428,21 @@ public class DefaultSsfReceiver implements SsfReceiver {
     }
 
     /**
-     * The {@code events_requested} set for ad-hoc created streams: the receiver's configured
-     * supported event types, with registry aliases (e.g. {@code CaepSessionRevoked}) resolved to
-     * their full event type URIs — entries without a registered alias are passed through verbatim,
-     * so custom event type URIs can be requested as well. Falls back to
-     * {@link #defaultRequestedEventTypes()} when nothing is configured.
+     * The {@code events_requested} for an ad-hoc created stream, as full event type URIs: exactly
+     * the event types handled by the SSF event mappers of this receiver.
      */
     protected Set<String> requestedEventTypes() {
-
-        Set<String> configured = receiverProviderConfig.supportedEventTypes();
-        if (configured.isEmpty()) {
-            return defaultRequestedEventTypes();
-        }
-
-        SsfEventRegistry registry = SsfEventRegistry.of(session);
-        Set<String> eventTypes = new LinkedHashSet<>();
-        for (String aliasOrEventType : configured) {
-            String eventType = registry != null ? registry.resolveEventTypeForAlias(aliasOrEventType) : null;
-            eventTypes.add(eventType != null ? eventType : aliasOrEventType);
-        }
-        return eventTypes;
+        return eventTypesHandledByMappers(SsfEventRegistry.of(session));
     }
 
     /**
-     * Default {@code events_requested} for ad-hoc created streams: every event type known to the
-     * registry except the protocol-internal stream lifecycle events.
+     * The event types handled by the SSF event mappers of this receiver.
      */
-    protected Set<String> defaultRequestedEventTypes() {
-        SsfEventRegistry registry = SsfEventRegistry.of(session);
-        return new LinkedHashSet<>(registry.getReceiverRequestableEventTypes());
+    protected Set<String> eventTypesHandledByMappers(SsfEventRegistry registry) {
+        Set<String> eventTypes = new LinkedHashSet<>();
+        SsfEventMappers.getInExecutionOrder(session, receiverProviderConfig.getAlias()).forEach(mapper ->
+                eventTypes.addAll(SsfEventMappers.getEventMapper(session, mapper).getHandledEventTypes(mapper, registry)));
+        return eventTypes;
     }
 
     /**

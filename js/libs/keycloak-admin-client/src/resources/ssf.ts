@@ -11,6 +11,8 @@ import type {
   SsfStreamConfigInputRepresentation,
   SsfStreamRepresentation,
   SsfStreamStatusRepresentation,
+  SsfReceiverEventTypeRepresentation,
+  SsfReceiverStreamSyncStatusRepresentation,
 } from "../defs/ssfRepresentation.js";
 import type { KeycloakAdminClient } from "../client.js";
 import Resource from "./resource.js";
@@ -136,6 +138,34 @@ export class Ssf extends Resource<{ realm?: string }> {
   >({
     method: "POST",
     path: "/receivers/{alias}/stream/refresh",
+    urlParamKeys: ["alias"],
+  });
+
+  public getReceiverStreamSyncStatus = this.makeRequest<
+    { alias: string },
+    SsfReceiverStreamSyncStatusRepresentation | null
+  >({
+    method: "GET",
+    path: "/receivers/{alias}/stream/sync-status",
+    urlParamKeys: ["alias"],
+    catchNotFound: true,
+  });
+
+  public syncReceiverStream = this.makeRequest<
+    { alias: string },
+    SsfReceiverStreamSyncStatusRepresentation
+  >({
+    method: "POST",
+    path: "/receivers/{alias}/stream/sync",
+    urlParamKeys: ["alias"],
+  });
+
+  public getReceiverEventTypes = this.makeRequest<
+    { alias: string },
+    SsfReceiverEventTypeRepresentation[]
+  >({
+    method: "GET",
+    path: "/receivers/{alias}/event-types",
     urlParamKeys: ["alias"],
   });
 

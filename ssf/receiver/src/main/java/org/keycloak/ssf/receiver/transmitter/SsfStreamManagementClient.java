@@ -1,6 +1,7 @@
 package org.keycloak.ssf.receiver.transmitter;
 
 import java.util.List;
+import java.util.Set;
 
 import org.keycloak.ssf.receiver.SsfReceiver;
 import org.keycloak.ssf.stream.CreateStreamRequest;
@@ -41,4 +42,11 @@ public interface SsfStreamManagementClient {
      * Deletes the stream at the remote transmitter, see SSF 1.0 §7.1.1.5.
      */
     void deleteStream(SsfReceiver receiver, String streamId);
+
+    /**
+     * Updates the {@code events_requested} of the given stream at the transmitter, see SSF 1.0 §7.1.1.3.
+     *
+     * @return the updated stream configuration as returned by the transmitter
+     */
+    SsfStreamRepresentation updateStreamEventsRequested(SsfReceiver receiver, String streamId, Set<String> eventsRequested);
 }

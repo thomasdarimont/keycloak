@@ -49,4 +49,17 @@ public interface SsfReceiver extends Provider {
      * from the receiver configuration. Requires a configured stream id.
      */
     void deleteStream();
+
+    /**
+     * Updates the {@code events_requested} of the configured stream at the remote transmitter to the
+     * event types handled by the SSF event mappers of this receiver, and persists the resulting
+     * stream state. Only supported for Keycloak-managed streams.
+     */
+    SsfStreamRepresentation syncStream();
+
+    /**
+     * Describes how the SSF event mappers of this receiver relate to its stream, based on the
+     * persisted stream state. Does not call the transmitter.
+     */
+    SsfReceiverStreamSyncStatus getStreamSyncStatus();
 }

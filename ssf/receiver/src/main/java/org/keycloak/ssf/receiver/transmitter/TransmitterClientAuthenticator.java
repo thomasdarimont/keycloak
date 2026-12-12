@@ -1,11 +1,14 @@
 package org.keycloak.ssf.receiver.transmitter;
 
 import java.io.IOException;
+import java.net.URI;
+import java.util.Map;
 
 import jakarta.ws.rs.core.HttpHeaders;
 
 import org.keycloak.http.simple.SimpleHttp;
 import org.keycloak.http.simple.SimpleHttpRequest;
+import org.keycloak.models.IdentityProviderModel;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.ssf.SsfException;
 import org.keycloak.ssf.receiver.registration.SsfReceiverRegistrationProviderConfig;
@@ -32,7 +35,9 @@ public class TransmitterClientAuthenticator {
         TransmitterAuthMethod authMethod = config.getTransmitterAuthMethod();
         switch (authMethod) {
             case STATIC_TOKEN -> authenticateWithStaticToken(httpRequest, config);
-            case CLIENT_CREDENTIALS -> authenticateWithClientCredentials(httpRequest, config);
+            case CLIENT_CREDENTIALS -> authenticateWithClientCredentials(httpRequest, config.getTokenUrl(),
+                    config.getClientId(), config.getClientSecret(), config.getClientAuthMethod(), config.getScope());
+            case LINKED_IDENTITY_PROVIDER -> authenticateWithLinkedIdentityProviderCredentials(httpRequest, config);
             default -> throw new SsfException("Unsupported transmitter auth method: " + authMethod);
         }
     }
@@ -45,18 +50,53 @@ public class TransmitterClientAuthenticator {
         }
     }
 
-    protected void authenticateWithClientCredentials(SimpleHttpRequest httpRequest, SsfReceiverRegistrationProviderConfig config) {
-        String tokenUrl = config.getTokenUrl();
-        String clientId = config.getClientId();
-        String clientAuthMethod = config.getClientAuthMethod();
+    /**
+     * Client credentials grant with the client of the identity provider the receiver is linked
+     * to. Only the scope is taken from the receiver configuration, since the scopes needed for the
+     * stream management differ from those requested for logins.
+     */
+    protected void authenticateWithLinkedIdentityProviderCredentials(SimpleHttpRequest httpRequest, SsfReceiverRegistrationProviderConfig config) {
 
-        try (VaultStringSecret vaultStringSecret = session.vault().getStringSecret(config.getClientSecret())) {
-            String clientSecret = vaultStringSecret.get().orElse(config.getClientSecret());
+        String linkedAlias = config.getLinkedIdentityProviderAlias();
+        IdentityProviderModel linked = linkedAlias != null ? session.identityProviders().getByAlias(linkedAlias) : null;
+        if (linked == null) {
+            throw new SsfException("The linked identity provider of the SSF receiver does not exist: " + linkedAlias);
+        }
+
+        Map<String, String> linkedConfig = linked.getConfig();
+        String tokenUrl = linkedConfig.get("tokenUrl");
+        String clientId = linkedConfig.get("clientId");
+        String clientSecret = linkedConfig.get("clientSecret");
+        if (isBlank(tokenUrl) || isBlank(clientId) || isBlank(clientSecret)) {
+            throw new SsfException("The linked identity provider has no token URL, client id and client secret to authenticate with: " + linkedAlias);
+        }
+
+        // The access token obtained for the client of the linked identity provider is sent to the
+        // transmitter endpoints advertised under the issuer of the receiver. Requiring the issuer to
+        // be served from the same origin as the token endpoint keeps an administrator of the
+        // receiver from redirecting such a token to an arbitrary host by changing the issuer.
+        if (!sameOrigin(config.getIssuer(), tokenUrl)) {
+            throw new SsfException("The issuer of the SSF receiver and the token URL of the linked identity provider must have the same origin"
+                    + " to authenticate with the client of the linked identity provider. Configure client credentials for the receiver instead.");
+        }
+
+        String clientAuthMethod = linkedConfig.getOrDefault("clientAuthMethod", "client_secret_post");
+        if (!"client_secret_post".equals(clientAuthMethod) && !"client_secret_basic".equals(clientAuthMethod)) {
+            throw new SsfException("The client authentication method of the linked identity provider is not supported for the SSF receiver: " + clientAuthMethod);
+        }
+
+        authenticateWithClientCredentials(httpRequest, tokenUrl, clientId, clientSecret, clientAuthMethod, config.getScope());
+    }
+
+    protected void authenticateWithClientCredentials(SimpleHttpRequest httpRequest, String tokenUrl, String clientId,
+                                                     String configuredClientSecret, String clientAuthMethod, String scope) {
+
+        try (VaultStringSecret vaultStringSecret = session.vault().getStringSecret(configuredClientSecret)) {
+            String clientSecret = vaultStringSecret.get().orElse(configuredClientSecret);
 
             SimpleHttpRequest tokenRequest = createHttpClient().doPost(tokenUrl)
                     .param("grant_type", "client_credentials");
 
-            String scope = config.getScope();
             if (scope != null && !scope.isBlank()) {
                 tokenRequest.param("scope", scope);
             }
@@ -89,6 +129,33 @@ public class TransmitterClientAuthenticator {
         } catch (IOException e) {
             throw new SsfException("Failed to obtain access token via client_credentials grant", e);
         }
+    }
+
+    /**
+     * Whether both URLs have the same scheme, host and port.
+     */
+    protected static boolean sameOrigin(String url, String otherUrl) {
+        try {
+            URI uri = URI.create(url);
+            URI other = URI.create(otherUrl);
+            return uri.getScheme() != null && uri.getHost() != null
+                    && uri.getScheme().equalsIgnoreCase(other.getScheme())
+                    && uri.getHost().equalsIgnoreCase(other.getHost())
+                    && effectivePort(uri) == effectivePort(other);
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    private static int effectivePort(URI uri) {
+        if (uri.getPort() != -1) {
+            return uri.getPort();
+        }
+        return "https".equalsIgnoreCase(uri.getScheme()) ? 443 : 80;
+    }
+
+    private static boolean isBlank(String value) {
+        return value == null || value.isBlank();
     }
 
     protected SimpleHttp createHttpClient() {

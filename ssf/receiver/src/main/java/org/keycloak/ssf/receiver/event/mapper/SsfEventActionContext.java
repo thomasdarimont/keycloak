@@ -1,0 +1,194 @@
+package org.keycloak.ssf.receiver.event.mapper;
+
+import org.keycloak.models.FederatedIdentityModel;
+import org.keycloak.models.IdentityProviderMapperModel;
+import org.keycloak.models.KeycloakSession;
+import org.keycloak.models.RealmModel;
+import org.keycloak.models.UserModel;
+import org.keycloak.ssf.event.SsfEvent;
+import org.keycloak.ssf.event.SsfEventRegistry;
+import org.keycloak.ssf.receiver.event.processor.SsfEventContext;
+import org.keycloak.ssf.receiver.registration.SsfReceiverRegistrationProviderConfig;
+import org.keycloak.ssf.subject.ComplexSubjectId;
+import org.keycloak.ssf.subject.IssuerSubjectId;
+import org.keycloak.ssf.subject.SubjectId;
+import org.keycloak.ssf.subject.SubjectResolution;
+import org.keycloak.ssf.subject.SubjectResolver;
+
+import org.jboss.logging.Logger;
+
+/**
+ * Everything an {@link SsfEventAction} needs to act on a received SSF event.
+ *
+ * <p>The subject is handed over as received rather than as a resolved user, because a subject
+ * does not have to identify a user: it can also refer to a session or a tenant. Actions that
+ * operate on a user call {@link #resolveUser()}.
+ */
+public class SsfEventActionContext {
+
+    protected static final Logger LOG = Logger.getLogger(SsfEventActionContext.class);
+
+    private final SsfEventContext eventContext;
+
+    private final SsfEvent event;
+
+    private final SubjectId subjectId;
+
+    private final IdentityProviderMapperModel mapper;
+
+    private boolean userResolved;
+
+    private UserModel resolvedUser;
+
+    public SsfEventActionContext(SsfEventContext eventContext, SsfEvent event, SubjectId subjectId, IdentityProviderMapperModel mapper) {
+        this.eventContext = eventContext;
+        this.event = event;
+        this.subjectId = subjectId;
+        this.mapper = mapper;
+    }
+
+    public SsfEventContext getEventContext() {
+        return eventContext;
+    }
+
+    public KeycloakSession getSession() {
+        return eventContext.getSession();
+    }
+
+    public RealmModel getRealm() {
+        return eventContext.getRealm();
+    }
+
+    public SsfEvent getEvent() {
+        return event;
+    }
+
+    public SubjectId getSubjectId() {
+        return subjectId;
+    }
+
+    /**
+     * The alias of the event type of the event, e.g. {@code RiscAccountDisabled}.
+     *
+     * @return the alias or {@code null} if the event type has none
+     */
+    public String getEventAlias() {
+        SsfEventRegistry registry = SsfEventRegistry.of(getSession());
+        String alias = registry != null && event.getEventType() != null
+                ? registry.resolveAliasForEventType(event.getEventType()) : null;
+        return alias != null ? alias : event.getAlias();
+    }
+
+    /**
+     * The mapper that selected the action.
+     */
+    public IdentityProviderMapperModel getMapper() {
+        return mapper;
+    }
+
+    /**
+     * The optional {@link SsfEventMapper#ACTION_PARAM parameter} of the action, e.g. the workflow to trigger.
+     *
+     * @return the trimmed parameter or {@code null} if none is configured
+     */
+    public String getActionParam() {
+        String actionParam = mapper.getConfig().get(SsfEventMapper.ACTION_PARAM);
+        if (actionParam == null || actionParam.isBlank()) {
+            return null;
+        }
+        return actionParam.trim();
+    }
+
+    /**
+     * @return the alias of the identity provider the receiver is linked to, or {@code null} if it has none
+     */
+    public String getLinkedIdentityProviderAlias() {
+        return eventContext.getReceiver().getConfig().getLinkedIdentityProviderAlias();
+    }
+
+    /**
+     * Resolves the subject of the event to a local user.
+     *
+     * <p>If the receiver has a {@link SsfReceiverRegistrationProviderConfig#LINKED_IDENTITY_PROVIDER_ALIAS linked identity provider},
+     * the user is resolved through the federated identities of that identity provider, see
+     * {@link #resolveUserViaLinkedIdentityProvider}. Otherwise the realm-wide {@link SubjectResolver} is used.
+     *
+     * @return the user, or {@code null} if the subject is missing, does not identify a user or the user is unknown
+     */
+    public UserModel resolveUser() {
+        // Resolved once per event and mapper: the result is still needed after the action ran,
+        // e.g. to record the event for a user the action just deleted.
+        if (!userResolved) {
+            resolvedUser = doResolveUser();
+            userResolved = true;
+        }
+        return resolvedUser;
+    }
+
+    protected UserModel doResolveUser() {
+        if (subjectId == null) {
+            return null;
+        }
+
+        SsfReceiverRegistrationProviderConfig receiverConfig = eventContext.getReceiver().getConfig();
+        String linkedAlias = receiverConfig.getLinkedIdentityProviderAlias();
+        if (linkedAlias != null) {
+            return resolveUserViaLinkedIdentityProvider(linkedAlias, receiverConfig.isRestrictToLinkedIdentityProvider());
+        }
+
+        return resolveUserInRealm();
+    }
+
+    /**
+     * Resolves the subject through the linked identity provider of the receiver:
+     * <ul>
+     *     <li>The {@code sub} of an {@code iss_sub} subject is the id of the user at the
+     *     transmitter, and is looked up as federated identity of the linked identity provider.
+     *     The {@code iss} needs no counterpart in the configuration of the identity provider,
+     *     so this also works for SAML identity providers and for transmitters whose SSF issuer
+     *     differs from the issuer they use for logins.</li>
+     *     <li>Other subjects, e.g. {@code email}, are resolved in the realm.</li>
+     * </ul>
+     * With {@code restrict}, only users that have a federated identity of the linked identity
+     * provider are returned: a transmitter can only affect the users it authenticates.
+     */
+    protected UserModel resolveUserViaLinkedIdentityProvider(String linkedAlias, boolean restrict) {
+
+        KeycloakSession session = getSession();
+        RealmModel realm = getRealm();
+
+        if (session.identityProviders().getByAlias(linkedAlias) == null) {
+            LOG.warnf("The linked identity provider of the SSF receiver does not exist, cannot resolve the subject. realm=%s receiver=%s linkedIdentityProvider=%s",
+                    realm.getName(), eventContext.getReceiver().getConfig().getAlias(), linkedAlias);
+            return null;
+        }
+
+        SubjectId userSubject = subjectId instanceof ComplexSubjectId complex ? complex.getUser() : subjectId;
+        if (userSubject instanceof IssuerSubjectId issuerSubject && issuerSubject.getSub() != null) {
+            UserModel user = session.users().getUserByFederatedIdentity(realm,
+                    new FederatedIdentityModel(linkedAlias, issuerSubject.getSub(), null));
+            if (user != null) {
+                return user;
+            }
+        }
+
+        UserModel user = resolveUserInRealm();
+        if (user == null || !restrict) {
+            return user;
+        }
+
+        if (session.users().getFederatedIdentity(realm, user, linkedAlias) == null) {
+            LOG.debugf("Subject resolves to a user that is not linked to the identity provider of the SSF receiver, ignoring. realm=%s receiver=%s linkedIdentityProvider=%s userId=%s",
+                    realm.getName(), eventContext.getReceiver().getConfig().getAlias(), linkedAlias, user.getId());
+            return null;
+        }
+        return user;
+    }
+
+    protected UserModel resolveUserInRealm() {
+        if (SubjectResolver.resolve(getSession(), getRealm(), subjectId) instanceof SubjectResolution.User userResolution) {
+            return userResolution.user();
+        }
+        return null;
+    }
+}

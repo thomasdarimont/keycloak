@@ -51,6 +51,12 @@ public interface RealmModel extends RoleContainerModel {
         KeycloakSession getKeycloakSession();
     }
 
+    interface IdentityProviderCreatedEvent extends ProviderEvent {
+        RealmModel getRealm();
+        IdentityProviderModel getCreatedIdentityProvider();
+        KeycloakSession getKeycloakSession();
+    }
+
     interface IdentityProviderUpdatedEvent extends ProviderEvent {
         RealmModel getRealm();
         IdentityProviderModel getUpdatedIdentityProvider();

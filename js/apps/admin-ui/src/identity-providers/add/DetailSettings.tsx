@@ -1,3 +1,4 @@
+import type { SsfReceiverMapperState } from "@keycloak/keycloak-admin-client/lib/defs/ssfRepresentation";
 import type IdentityProviderMapperRepresentation from "@keycloak/keycloak-admin-client/lib/defs/identityProviderMapperRepresentation";
 import IdentityProviderRepresentation, {
   IdentityProviderType,
@@ -78,6 +79,13 @@ import { SamlGeneralSettings } from "./SamlGeneralSettings";
 import { SpiffeSettings } from "./SpiffeSettings";
 import { SsfReceiverSettings } from "./SsfReceiverSettings";
 import { SsfReceiverStreamSettings } from "./SsfReceiverStreamSettings";
+import {
+  SsfEventTypeWithUri,
+  SsfMapperStateLabel,
+  SsfStreamSyncSummary,
+  ssfEventTypeUris,
+  useSsfStreamSyncStatus,
+} from "./SsfReceiverStreamSyncStatus";
 import { AdminEvents } from "../../events/AdminEvents";
 import { UserProfileClaimsSettings } from "./OAuth2UserProfileClaimsSettings";
 import { KubernetesSettings } from "./KubernetesSettings";
@@ -107,6 +115,11 @@ type IdPWithMapperAttributes = IdentityProviderMapperRepresentation & {
   helpText?: string;
   type: string;
   mapperId: string;
+  ssfEventType?: string;
+  ssfAction?: string;
+  ssfPriority?: number;
+  ssfEventTypeUris?: string[];
+  ssfState?: SsfReceiverMapperState;
 };
 
 const Header = ({
@@ -239,6 +252,16 @@ const Header = ({
     }
   };
 
+  const syncSsfStream = async (alias: string) => {
+    try {
+      await adminClient.ssf.syncReceiverStream({ alias });
+      addAlert(t("ssfSyncStreamSuccess"), AlertVariant.success);
+      await refreshSsfProvider(alias);
+    } catch (error) {
+      addError("ssfSyncStreamError", error);
+    }
+  };
+
   const refreshSsfStream = async (alias: string) => {
     try {
       await adminClient.ssf.refreshReceiverStream({ alias });
@@ -311,6 +334,16 @@ const Header = ({
                   >
                     {t("ssfRefreshStream")}
                   </DropdownItem>,
+                  ...(provider.config["ssf.stream.managedBy"] === "KEYCLOAK"
+                    ? [
+                        <DropdownItem
+                          key="syncStream"
+                          onClick={() => syncSsfStream(provider.alias!)}
+                        >
+                          {t("ssfSyncStream")}
+                        </DropdownItem>,
+                      ]
+                    : []),
                   <DropdownItem
                     key="deleteStream"
                     onClick={() => deleteSsfStream(provider.alias!)}
@@ -437,6 +470,11 @@ export default function DetailSettings() {
   const { realm, realmRepresentation } = useRealm();
   const [key, setKey] = useState(0);
   const refresh = () => setKey(key + 1);
+  const ssfStreamSyncStatus = useSsfStreamSyncStatus(
+    alias,
+    providerId === "ssf-receiver",
+    key,
+  );
   const [orgSubTab, setOrgSubTab] = useState("org-list");
   const { hasAccess } = useAccess();
 
@@ -613,10 +651,15 @@ export default function DetailSettings() {
     isFeatureEnabled(Feature.JWTAuthorizationGrant);
 
   const loader = async () => {
-    const [loaderMappers, loaderMapperTypes] = await Promise.all([
-      adminClient.identityProviders.findMappers({ alias }),
-      adminClient.identityProviders.findMapperTypes({ alias }),
-    ]);
+    const [loaderMappers, loaderMapperTypes, ssfSyncStatus] = await Promise.all(
+      [
+        adminClient.identityProviders.findMappers({ alias }),
+        adminClient.identityProviders.findMapperTypes({ alias }),
+        isSsfReceiver
+          ? adminClient.ssf.getReceiverStreamSyncStatus({ alias })
+          : undefined,
+      ],
+    );
 
     const components = loaderMappers.map((loaderMapper) => {
       const mapperType = Object.values(loaderMapperTypes).find(
@@ -629,10 +672,29 @@ export default function DetailSettings() {
         name: loaderMapper.name!,
         type: mapperType?.name!,
         mapperId: loaderMapper.id!,
+        ssfEventType: loaderMapper.config?.["ssf.eventType"],
+        ssfAction: loaderMapper.config?.["ssf.action"],
+        ssfPriority: ssfSyncStatus?.mappers?.[loaderMapper.id!]?.priority,
+        ssfState: ssfSyncStatus?.mappers?.[loaderMapper.id!]?.state,
+        ssfEventTypeUris: ssfEventTypeUris(
+          loaderMapper.config?.["ssf.eventType"],
+          ssfSyncStatus?.mappers?.[loaderMapper.id!],
+        ),
       };
 
       return result;
     });
+
+    // SSF event mappers are listed in the order in which they are applied to
+    // an event, which is the order of the mappers in the sync status.
+    const executionOrder = Object.keys(ssfSyncStatus?.mappers ?? {});
+    if (executionOrder.length > 0) {
+      components.sort(
+        (a, b) =>
+          executionOrder.indexOf(a.mapperId) -
+          executionOrder.indexOf(b.mapperId),
+      );
+    }
 
     return components;
   };
@@ -685,12 +747,6 @@ export default function DetailSettings() {
           onSubmit={handleSubmit(save)}
         >
           <SsfReceiverSettings />
-          <FixedButtonsGroup
-            name="idp-details"
-            isSubmit
-            isDisabled={!isDirty}
-            reset={reset}
-          />
         </Form>
       ),
     },
@@ -698,11 +754,14 @@ export default function DetailSettings() {
       title: t("ssfStreamSettings"),
       isHidden: !isSsfReceiver,
       panel: (
+        // Last section of the page: the extra bottom padding lets its content
+        // scroll clear of the fixed save/revert bar, which serves both sections.
         <Form
           isHorizontal
-          className="pf-v5-u-py-lg"
+          className="pf-v5-u-pt-lg pf-v5-u-pb-4xl"
           onSubmit={handleSubmit(save)}
         >
+          <SsfStreamSyncSummary status={ssfStreamSyncStatus} />
           <SsfReceiverStreamSettings />
           <FixedButtonsGroup
             name="idp-details"
@@ -966,11 +1025,14 @@ export default function DetailSettings() {
               isSPIFFE ||
               isKubernetes ||
               isJWTAuthorizationGrant ||
-              isDefaultTrust ||
-              isSsfReceiver
+              isDefaultTrust
             }
             data-testid="mappers-tab"
-            title={<TabTitleText>{t("mappers")}</TabTitleText>}
+            title={
+              <TabTitleText>
+                {t(isSsfReceiver ? "ssfEventMappers" : "mappers")}
+              </TabTitleText>
+            }
             {...mappersTab}
           >
             <KeycloakDataTable
@@ -1024,14 +1086,47 @@ export default function DetailSettings() {
                     <MapperLink {...row} provider={provider} />
                   ),
                 },
-                {
-                  name: "category",
-                  displayKey: "category",
-                },
-                {
-                  name: "type",
-                  displayKey: "type",
-                },
+                // An SSF receiver only has SSF event mappers, so category and
+                // type would be the same on every row: show what the mapper
+                // does instead.
+                ...(isSsfReceiver
+                  ? [
+                      {
+                        name: "ssfEventType",
+                        displayKey: "ssfMapperEventType",
+                        cellRenderer: (row: IdPWithMapperAttributes) => (
+                          <SsfEventTypeWithUri
+                            eventType={row.ssfEventType}
+                            uris={row.ssfEventTypeUris}
+                          />
+                        ),
+                      },
+                      {
+                        name: "ssfAction",
+                        displayKey: "ssfMapperAction",
+                      },
+                      {
+                        name: "ssfPriority",
+                        displayKey: "ssfMapperPriority",
+                      },
+                      {
+                        name: "ssfState",
+                        displayKey: "status",
+                        cellRenderer: (row: IdPWithMapperAttributes) => (
+                          <SsfMapperStateLabel state={row.ssfState} />
+                        ),
+                      },
+                    ]
+                  : [
+                      {
+                        name: "category",
+                        displayKey: "category",
+                      },
+                      {
+                        name: "type",
+                        displayKey: "type",
+                      },
+                    ]),
               ]}
               actions={[
                 {

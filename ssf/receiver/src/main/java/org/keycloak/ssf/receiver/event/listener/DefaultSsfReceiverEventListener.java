@@ -3,27 +3,32 @@ package org.keycloak.ssf.receiver.event.listener;
 import java.io.IOException;
 import java.util.List;
 
-import org.keycloak.events.Details;
 import org.keycloak.events.EventBuilder;
-import org.keycloak.events.EventType;
+import org.keycloak.models.IdentityProviderMapperModel;
 import org.keycloak.models.KeycloakSession;
-import org.keycloak.models.RealmModel;
 import org.keycloak.models.UserModel;
-import org.keycloak.models.UserSessionModel;
 import org.keycloak.ssf.event.SsfEvent;
+import org.keycloak.ssf.event.SsfEventRegistry;
 import org.keycloak.ssf.event.caep.CaepEvent;
-import org.keycloak.ssf.event.caep.CaepSessionRevoked;
 import org.keycloak.ssf.event.token.SsfSecurityEventToken;
+import org.keycloak.ssf.receiver.event.SsfReceiverEventTypes;
+import org.keycloak.ssf.receiver.event.mapper.SsfEventAction;
+import org.keycloak.ssf.receiver.event.mapper.SsfEventActionContext;
+import org.keycloak.ssf.receiver.event.mapper.SsfEventMapper;
+import org.keycloak.ssf.receiver.event.mapper.SsfEventMappers;
 import org.keycloak.ssf.receiver.event.processor.SsfEventContext;
 import org.keycloak.ssf.subject.SubjectId;
-import org.keycloak.ssf.subject.SubjectResolution;
-import org.keycloak.ssf.subject.SubjectResolver;
 import org.keycloak.util.JsonSerialization;
 
 import org.jboss.logging.Logger;
 
 /**
  * Default {@link SsfReceiverEventListener} implementation.
+ *
+ * <p>What happens in response to an event is not decided here: it is configured per receiver via
+ * {@link SsfEventMapper SSF event mappers}, each selecting an {@link SsfEventAction} for an event
+ * type. This listener resolves the subject of the event and executes the actions of all matching
+ * mappers, ordered by their priority. Events without a matching mapper are accepted and otherwise ignored.
  */
 public class DefaultSsfReceiverEventListener implements SsfReceiverEventListener {
 
@@ -37,12 +42,103 @@ public class DefaultSsfReceiverEventListener implements SsfReceiverEventListener
 
     @Override
     public void onEvent(SsfEventContext eventContext, String eventTokenJti, SsfEvent event) {
-        String eventType = event.getEventType();
-        SubjectId subjectId = resolveSubjectId(eventContext, event);
-        LOG.debugf("SSF event received. jti=%s eventType=%s eventAlias=%s subjectId=%s",
-                eventTokenJti, eventType, event.getAlias(), subjectId);
 
-        handleSsfEvent(eventContext, event, subjectId);
+        String receiverAlias = eventContext.getReceiver().getConfig().getAlias();
+        SubjectId subjectId = resolveSubjectId(eventContext, event);
+        LOG.debugf("SSF event received. receiver=%s jti=%s eventType=%s eventAlias=%s subjectId=%s",
+                receiverAlias, eventTokenJti, event.getEventType(), event.getAlias(), subjectId);
+
+        SsfEventRegistry registry = SsfEventRegistry.of(session);
+        List<IdentityProviderMapperModel> mappers = SsfEventMappers.getInExecutionOrder(session, receiverAlias);
+
+        int matches = 0;
+        for (IdentityProviderMapperModel mapper : mappers) {
+            SsfEventMapper eventMapper = getEventMapper(mapper);
+            if (eventMapper == null || !eventMapper.matches(mapper, event, registry)) {
+                continue;
+            }
+            matches++;
+            executeAction(eventContext, event, subjectId, mapper, eventMapper);
+        }
+
+        if (matches == 0) {
+            LOG.debugf("No SSF event mapper matches, ignoring event. receiver=%s jti=%s eventType=%s",
+                    receiverAlias, eventTokenJti, event.getEventType());
+        }
+    }
+
+    protected SsfEventMapper getEventMapper(IdentityProviderMapperModel mapper) {
+        return SsfEventMappers.getEventMapper(session, mapper);
+    }
+
+    protected void executeAction(SsfEventContext eventContext, SsfEvent event, SubjectId subjectId,
+                                 IdentityProviderMapperModel mapper, SsfEventMapper eventMapper) {
+
+        SsfEventAction action = eventMapper.getAction(mapper);
+        if (action == null) {
+            LOG.warnf("SSF event mapper refers to an unknown action, skipping. receiver=%s mapper=%s action=%s",
+                    mapper.getIdentityProviderAlias(), mapper.getName(), mapper.getConfig().get(SsfEventMapper.ACTION));
+            return;
+        }
+
+        LOG.debugf("Executing SSF event action. receiver=%s mapper=%s action=%s eventType=%s",
+                mapper.getIdentityProviderAlias(), mapper.getName(), action.getId(), event.getEventType());
+        SsfEventActionContext actionContext = new SsfEventActionContext(eventContext, event, subjectId, mapper);
+        if (eventMapper.isRecordEvent(mapper)) {
+            // resolve before the action runs, which may delete the user
+            actionContext.resolveUser();
+        }
+        action.execute(actionContext);
+
+        if (eventMapper.isRecordEvent(mapper)) {
+            recordEvent(actionContext, action);
+        }
+    }
+
+    /**
+     * Records that the given SSF event was received and handled with the given action, for mappers
+     * that are configured to do so.
+     */
+    protected void recordEvent(SsfEventActionContext actionContext, SsfEventAction action) {
+
+        SsfEventContext eventContext = actionContext.getEventContext();
+        SsfSecurityEventToken securityEventToken = eventContext.getSecurityEventToken();
+        IdentityProviderMapperModel mapper = actionContext.getMapper();
+
+        EventBuilder eventBuilder = new EventBuilder(actionContext.getRealm(), session)
+                .event(SsfReceiverEventTypes.SSF_EVENT_RECEIVED)
+                .detail("ssf_set_event_type", actionContext.getEvent().getEventType())
+                // the local alias of the event type, omitted if it has none
+                .detail("ssf_set_event_alias", actionContext.getEventAlias())
+                .detail("ssf_receiver_alias", mapper.getIdentityProviderAlias())
+                .detail("ssf_mapper", mapper.getName())
+                .detail("ssf_action", action.getId());
+
+        if (securityEventToken != null) {
+            eventBuilder.detail("ssf_set_jti", securityEventToken.getJti())
+                    .detail("ssf_set_txn", securityEventToken.getTxn())
+                    .detail("ssf_set_issuer", securityEventToken.getIss());
+        }
+
+        if (actionContext.getSubjectId() != null) {
+            eventBuilder.detail("ssf_set_sub_id", writeAsString(actionContext.getSubjectId()));
+        }
+
+        UserModel user = actionContext.resolveUser();
+        if (user != null) {
+            eventBuilder.user(user);
+        }
+
+        eventBuilder.success();
+    }
+
+    protected String writeAsString(Object value) {
+        try {
+            return JsonSerialization.writeValueAsString(value);
+        } catch (IOException e) {
+            LOG.warn("Failed to serialize " + value.getClass().getSimpleName(), e);
+            return null;
+        }
     }
 
     /**
@@ -63,125 +159,6 @@ public class DefaultSsfReceiverEventListener implements SsfReceiverEventListener
             return caepEvent.getSubjectId();
         }
 
-        return null;
-    }
-
-    protected void handleSsfEvent(SsfEventContext eventContext, SsfEvent ssfEvent, SubjectId subjectId) {
-
-        if (ssfEvent instanceof CaepSessionRevoked sessionRevoked) {
-            handleSessionRevokedEvent(eventContext, subjectId, sessionRevoked);
-        }
-    }
-
-    protected void handleSessionRevokedEvent(SsfEventContext eventContext, SubjectId subjectId, CaepSessionRevoked ssfEvent) {
-
-        RealmModel realm = eventContext.getRealm();
-
-        // TODO subject is usually refering to a user, but could also be UserSession, all users of an IdentityProvider or Organization etc. so we might need to be more flexible here
-        List<UserSessionModel> userSessions = getUserSessions(realm, subjectId);
-        if (userSessions == null || userSessions.isEmpty()) {
-            return;
-        }
-
-        // TODO should this only affect online sessions or also offline sessions?
-        EventBuilder eventBuilder = new EventBuilder(realm, session);
-        UserModel user = userSessions.get(0).getUser();
-        for (var userSession : userSessions) {
-
-            if (!shouldRemoveUserSession(userSession, eventContext)) {
-                continue;
-            }
-
-            removeUserSession(userSession, eventContext);
-
-            if (isUserEventRecordingEnabled(realm, EventType.USER_SESSION_DELETED)) {
-                fireUserEvent(eventContext, ssfEvent, userSession, eventBuilder, user);
-            }
-        }
-
-        LOG.debugf("Removed %s sessions for user. realm=%s userId=%s for SessionRevoked event. reasonAdmin=%s reasonUser=%s",
-                userSessions.size(), realm.getName(), user.getId(), ssfEvent.getReasonAdmin(), ssfEvent.getReasonUser());
-    }
-
-    protected void removeUserSession(UserSessionModel userSession, SsfEventContext eventContext) {
-        session.sessions().removeUserSession(eventContext.getRealm(), userSession);
-    }
-
-    protected boolean shouldRemoveUserSession(UserSessionModel userSession, SsfEventContext eventContext) {
-        return true;
-    }
-
-    protected void fireUserEvent(SsfEventContext eventContext, SsfEvent ssfEvent, UserSessionModel userSession, EventBuilder eventBuilder, UserModel user) {
-
-        SsfSecurityEventToken securityEventToken = eventContext.getSecurityEventToken();
-        String rawSubject = extractRawSubjectAsString(securityEventToken);
-        String rawSecurityEvent = extractSecurityEventAsString(ssfEvent);
-        eventBuilder.event(EventType.USER_SESSION_DELETED)
-                .user(user)
-                .session(userSession.getId())
-                .detail(Details.REASON, "user_session_revoked")
-                .detail("ssf_set_jti", securityEventToken.getJti())
-                .detail("ssf_set_txn", securityEventToken.getTxn())
-                .detail("ssf_set_event_type", ssfEvent.getEventType())
-                .detail("ssf_set_issuer", securityEventToken.getIss())
-                .detail("ssf_set_event", rawSecurityEvent)
-                .detail("ssf_set_sub_id", rawSubject)
-                .detail("ssf_receiver_alias", eventContext.getReceiver().getConfig().getAlias())
-                .success();
-    }
-
-    protected String extractSecurityEventAsString(SsfEvent ssfEvent) {
-        String rawSecurityEvent;
-        try {
-            rawSecurityEvent = JsonSerialization.writeValueAsString(ssfEvent);
-        } catch (IOException e) {
-            LOG.warn("Failed to serialize SecurityEventToken", e);
-            rawSecurityEvent = "Failed to serialize SecurityEventToken";
-        }
-        return rawSecurityEvent;
-    }
-
-    protected String extractRawSubjectAsString(SsfSecurityEventToken securityEventToken) {
-        String rawSubject;
-        try {
-            rawSubject = JsonSerialization.writeValueAsString(securityEventToken.getSubjectId());
-        } catch (IOException e) {
-            LOG.warn("Failed to serialize SubjectId", e);
-            rawSubject = "Failed to serialize SubjectId";
-        }
-        return rawSubject;
-    }
-
-    protected boolean isUserEventRecordingEnabled(RealmModel realm, EventType eventType) {
-        return realm.isEventsEnabled() && realm.getEnabledEventTypesStream().anyMatch(type -> eventType.name().equals(type));
-    }
-
-    /**
-     * Should return the list of user sessions for the user identified via the {@link SubjectId}.
-     *
-     * @param realm
-     * @param subjectId
-     * @return
-     */
-    protected List<UserSessionModel> getUserSessions(RealmModel realm, SubjectId subjectId) {
-        UserModel user = resolveUser(realm, subjectId);
-        if (user == null) {
-            return null;
-        }
-        return session.sessions().getUserSessionsStream(realm, user).toList();
-    }
-
-    /**
-     * Resolve {@link UserModel} from {@link SubjectId}.
-     *
-     * @param realm
-     * @param subjectId
-     * @return
-     */
-    protected UserModel resolveUser(RealmModel realm, SubjectId subjectId) {
-        if (SubjectResolver.resolve(session, realm, subjectId) instanceof SubjectResolution.User userResolution) {
-            return userResolution.user();
-        }
         return null;
     }
 }

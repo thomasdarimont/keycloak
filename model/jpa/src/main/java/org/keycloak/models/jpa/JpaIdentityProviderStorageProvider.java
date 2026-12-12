@@ -123,6 +123,27 @@ public class JpaIdentityProviderStorageProvider implements IdentityProviderStora
         em.flush();
 
         identityProvider.setInternalId(entity.getInternalId());
+
+        // send identity provider created event.
+        RealmModel realm = this.getRealm();
+        session.getKeycloakSessionFactory().publish(new RealmModel.IdentityProviderCreatedEvent() {
+
+            @Override
+            public RealmModel getRealm() {
+                return realm;
+            }
+
+            @Override
+            public IdentityProviderModel getCreatedIdentityProvider() {
+                return identityProvider;
+            }
+
+            @Override
+            public KeycloakSession getKeycloakSession() {
+                return session;
+            }
+        });
+
         return identityProvider;
     }
 

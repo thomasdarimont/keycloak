@@ -1,7 +1,10 @@
 package org.keycloak.ssf.receiver.transmitter;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import org.keycloak.http.simple.SimpleHttp;
 import org.keycloak.http.simple.SimpleHttpRequest;
@@ -192,6 +195,37 @@ public class DefaultSsfStreamManagementClient implements SsfStreamManagementClie
             throw e;
         } catch (Exception e) {
             throw new SsfStreamManagementException("Could not delete stream at transmitter", e);
+        }
+    }
+
+    @Override
+    public SsfStreamRepresentation updateStreamEventsRequested(SsfReceiver receiver, String streamId, Set<String> eventsRequested) {
+
+        if (streamId == null || streamId.isBlank()) {
+            throw new SsfException("streamId is required for a stream update");
+        }
+
+        String configurationEndpoint = getConfigurationEndpoint(receiver);
+
+        Map<String, Object> update = new LinkedHashMap<>();
+        update.put("stream_id", streamId);
+        update.put("events_requested", eventsRequested);
+
+        SimpleHttpRequest httpRequest = createHttpClient().doPatch(configurationEndpoint);
+        transmitterClientAuthenticator.authenticate(httpRequest, receiver.getConfig());
+        httpRequest.json(update);
+
+        try (var response = httpRequest.asResponse()) {
+            int status = response.getStatus();
+            LOG.debugf("Received stream update response. receiver=%s status=%s", receiver.getConfig().getAlias(), status);
+            if (status != 200) {
+                throw new SsfStreamManagementException("Stream update failed. Expected a 200 response but got: " + status, status);
+            }
+            return response.asJson(SsfStreamRepresentation.class);
+        } catch (SsfException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new SsfStreamManagementException("Could not update stream at transmitter", e);
         }
     }
 

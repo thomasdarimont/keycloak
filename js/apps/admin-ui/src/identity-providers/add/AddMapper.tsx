@@ -2,7 +2,7 @@ import type IdentityProviderRepresentation from "libs/keycloak-admin-client/lib/
 import type IdentityProviderMapperRepresentation from "@keycloak/keycloak-admin-client/lib/defs/identityProviderMapperRepresentation";
 import type { IdentityProviderMapperTypeRepresentation } from "@keycloak/keycloak-admin-client/lib/defs/identityProviderMapperTypeRepresentation";
 import type RoleRepresentation from "@keycloak/keycloak-admin-client/lib/defs/roleRepresentation";
-import { useAlerts, useFetch } from "@keycloak/keycloak-ui-shared";
+import { HelpItem, useAlerts, useFetch } from "@keycloak/keycloak-ui-shared";
 import {
   FormGroup,
   TextInput,
@@ -34,6 +34,14 @@ import {
 } from "../routes/EditMapper";
 import { toIdentityProvider } from "../routes/IdentityProvider";
 import { AddMapperForm } from "./AddMapperForm";
+import {
+  SSF_EVENT_TYPE_PROPERTY,
+  SsfEventTypeSelect,
+} from "./SsfEventTypeSelect";
+import {
+  SsfMapperStateLabel,
+  useSsfStreamSyncStatus,
+} from "./SsfReceiverStreamSyncStatus";
 import { IdentityProviderContextProvider } from "../../context/identity-provider/IdentityProviderContext";
 
 export type IdPMapperRepresentationWithAttributes =
@@ -67,6 +75,13 @@ export default function AddMapper() {
 
   const [idp, setIdp] = useState<IdentityProviderRepresentation>();
 
+  // for a saved SSF event mapper: whether its event is requested by the stream
+  // of the receiver and delivered by the transmitter
+  const ssfStreamSyncStatus = useSsfStreamSyncStatus(
+    alias,
+    !!id && providerId === "ssf-receiver",
+  );
+  const ssfMapperStatus = id ? ssfStreamSyncStatus?.mappers?.[id] : undefined;
   const save = async (idpMapper: IdentityProviderMapperRepresentation) => {
     const mapper = convertFormValuesToObject(idpMapper);
 
@@ -168,21 +183,26 @@ export default function AddMapper() {
     return <KeycloakSpinner />;
   }
 
+  const isSsfReceiver = providerId === "ssf-receiver";
+  const isSsfEventMapper = currentMapper.id === "ssf-event-mapper";
+
   return (
     <PageSection variant="light">
       <DeleteMapperConfirm />
       <ViewHeader
         className="kc-add-mapper-title"
         titleKey={
-          id
-            ? t("editIdPMapper", {
-                providerId:
-                  providerId[0].toUpperCase() + providerId.substring(1),
-              })
-            : t("addIdPMapper", {
-                providerId:
-                  providerId[0].toUpperCase() + providerId.substring(1),
-              })
+          isSsfReceiver
+            ? t(id ? "ssfEditEventMapper" : "ssfAddEventMapper")
+            : id
+              ? t("editIdPMapper", {
+                  providerId:
+                    providerId[0].toUpperCase() + providerId.substring(1),
+                })
+              : t("addIdPMapper", {
+                  providerId:
+                    providerId[0].toUpperCase() + providerId.substring(1),
+                })
         }
         dropdownItems={
           id
@@ -214,6 +234,22 @@ export default function AddMapper() {
                   value={form.getValues("name")}
                 />
               </FormGroup>
+              {ssfMapperStatus?.state && (
+                <FormGroup
+                  label={t("status")}
+                  labelIcon={
+                    <HelpItem
+                      helpText={t(
+                        `ssfMapperStateHelp.${ssfMapperStatus.state}`,
+                      )}
+                      fieldLabelId="status"
+                    />
+                  }
+                  fieldId="ssf-mapper-state"
+                >
+                  <SsfMapperStateLabel state={ssfMapperStatus.state} />
+                </FormGroup>
+              )}
             </>
           )}
           {currentMapper.properties && (
@@ -225,8 +261,18 @@ export default function AddMapper() {
                 updateMapperType={setCurrentMapper}
                 mapperType={currentMapper}
               />
+              {isSsfEventMapper && <SsfEventTypeSelect receiverAlias={alias} />}
               <IdentityProviderContextProvider value={idp}>
-                <DynamicComponents properties={currentMapper.properties!} />
+                <DynamicComponents
+                  properties={
+                    isSsfEventMapper
+                      ? // the event type is selected above
+                        currentMapper.properties.filter(
+                          ({ name }) => name !== SSF_EVENT_TYPE_PROPERTY,
+                        )
+                      : currentMapper.properties
+                  }
+                />
               </IdentityProviderContextProvider>
             </>
           )}

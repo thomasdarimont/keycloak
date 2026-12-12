@@ -1,6 +1,7 @@
 package org.keycloak.ssf.receiver.registration;
 
 import org.keycloak.broker.provider.IdentityProvider;
+import org.keycloak.broker.provider.IdentityProviderMapper;
 import org.keycloak.events.EventBuilder;
 import org.keycloak.keys.PublicKeyStorageProvider;
 import org.keycloak.keys.PublicKeyStorageUtils;
@@ -9,6 +10,7 @@ import org.keycloak.models.RealmModel;
 import org.keycloak.ssf.metadata.TransmitterMetadata;
 import org.keycloak.ssf.receiver.DefaultSsfReceiver;
 import org.keycloak.ssf.receiver.SsfReceiver;
+import org.keycloak.ssf.receiver.event.mapper.SsfEventMapper;
 import org.keycloak.ssf.receiver.keys.TransmitterPublicKeyLoader;
 import org.keycloak.ssf.receiver.resources.SsfReceiverEndpoint;
 
@@ -37,6 +39,15 @@ public class SsfReceiverRegistrationProvider implements IdentityProvider<SsfRece
     @Override
     public Object callback(RealmModel realm, EventBuilder event) {
         return new SsfReceiverEndpoint(session, realm, event, createReceiver());
+    }
+
+    /**
+     * SSF Receivers are not used for user authentication, so broker login mappers do not apply.
+     * Only {@link SsfEventMapper SSF event mappers} are supported.
+     */
+    @Override
+    public boolean isMapperSupported(IdentityProviderMapper mapper) {
+        return mapper instanceof SsfEventMapper;
     }
 
     @Override

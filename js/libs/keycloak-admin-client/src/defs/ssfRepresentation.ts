@@ -111,3 +111,57 @@ export interface SsfEventStatsStatusEntry {
 export interface SsfEventStatsRepresentation {
   statuses?: Record<string, SsfEventStatsStatusEntry>;
 }
+
+/**
+ * State of an SSF event mapper of a receiver, or of one of the event types it
+ * handles, with regard to the stream of the receiver.
+ */
+export type SsfReceiverMapperState =
+  | "DELIVERED"
+  | "UNKNOWN"
+  | "PENDING_SYNC"
+  | "NOT_DELIVERED"
+  | "NO_STREAM";
+
+export interface SsfReceiverMapperStatusRepresentation {
+  name?: string;
+  /** Mappers are applied to an event by ascending priority. */
+  priority?: number;
+  state?: SsfReceiverMapperState;
+  /** State per handled event type, keyed by full event type URI. */
+  eventTypes?: Record<string, SsfReceiverMapperState>;
+}
+
+/**
+ * How the SSF event mappers of a receiver relate to its stream, computed from
+ * the stream state the server stored at the last stream creation, refresh or sync.
+ */
+export interface SsfReceiverStreamSyncStatusRepresentation {
+  /** Alias of the identity provider the receiver is linked to, if any. */
+  linkedIdentityProviderAlias?: string;
+  /** Whether the linked identity provider does not exist (anymore). */
+  linkedIdentityProviderMissing?: boolean;
+  streamId?: string;
+  keycloakManaged?: boolean;
+  /** Seconds since the epoch. */
+  lastRefreshedAt?: number;
+  inSync?: boolean;
+  notRequested?: string[];
+  notDelivered?: string[];
+  requestedWithoutMapper?: string[];
+  /**
+   * Status per SSF event mapper, keyed by mapper id, in the order in which
+   * the mappers are applied to an event.
+   */
+  mappers?: Record<string, SsfReceiverMapperStatusRepresentation>;
+}
+
+/** An SSF event type selectable for an SSF event mapper of a receiver. */
+export interface SsfReceiverEventTypeRepresentation {
+  /** Alias of the event type, e.g. CaepSessionRevoked, if it has one. */
+  alias?: string;
+  /** Full event type URI. */
+  eventType: string;
+  /** Whether the transmitter supports the event type, if known. */
+  supportedByTransmitter?: boolean;
+}

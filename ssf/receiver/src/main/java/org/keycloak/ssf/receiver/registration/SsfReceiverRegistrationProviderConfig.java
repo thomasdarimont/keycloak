@@ -1,12 +1,20 @@
 package org.keycloak.ssf.receiver.registration;
 
 import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import jakarta.ws.rs.ForbiddenException;
+
 import org.keycloak.crypto.Algorithm;
 import org.keycloak.models.IdentityProviderModel;
+import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RealmModel;
+import org.keycloak.services.resources.admin.AdminAuth;
+import org.keycloak.services.resources.admin.fgap.AdminPermissions;
+import org.keycloak.utils.KeycloakSessionUtil;
 
 /**
  * Holds the user configuration of an SSF Receiver.
@@ -60,6 +68,36 @@ public class SsfReceiverRegistrationProviderConfig extends IdentityProviderModel
      */
     public static final String STREAM_STATUS = "ssf.stream.status";
 
+    /**
+     * Server-owned timestamp (seconds since the epoch) of when the persisted stream state was last
+     * read from the transmitter, on stream creation, refresh or sync. Runtime state — not meant to
+     * be managed by IaC tooling.
+     */
+    public static final String STREAM_LAST_REFRESHED_AT = "ssf.stream.lastRefreshedAt";
+
+    /**
+     * Prefix of the config keys that hold server-owned stream state. IaC tooling should ignore
+     * everything below it, see {@link #preserveServerManagedState(IdentityProviderModel)}.
+     */
+    public static final String SERVER_MANAGED_STREAM_PREFIX = "ssf.stream.";
+
+    /**
+     * Optional alias of the identity provider of this realm through which the users of the
+     * transmitter sign in. When set, the subjects of received events are resolved through the
+     * federated identities of that identity provider, instead of searching for an identity
+     * provider whose issuer matches the subject.
+     */
+    public static final String LINKED_IDENTITY_PROVIDER_ALIAS = "linkedIdentityProviderAlias";
+
+    /**
+     * Whether events only apply to users that have a federated identity of the
+     * {@link #LINKED_IDENTITY_PROVIDER_ALIAS linked identity provider}. Defaults to {@code true}:
+     * a transmitter can only affect the users it authenticates. When disabled, subjects that
+     * cannot be resolved through the linked identity provider fall back to the realm-wide lookup,
+     * e.g. any local user with the email of an email subject.
+     */
+    public static final String RESTRICT_TO_LINKED_IDENTITY_PROVIDER = "restrictToLinkedIdentityProvider";
+
     public static final String TRANSMITTER_TOKEN = "transmitterToken";
 
     public static final String TRANSMITTER_TOKEN_TYPE = "transmitterTokenType";
@@ -79,12 +117,13 @@ public class SsfReceiverRegistrationProviderConfig extends IdentityProviderModel
     public static final String DELIVERY_METHOD = "deliveryMethod";
 
     /**
-     * Comma-separated list of SSF event types this receiver supports, as registry aliases
-     * (e.g. {@code CaepSessionRevoked}) or full event type URIs for custom events. Drives the
-     * {@code events_requested} set when Keycloak creates the stream ad-hoc. When unset, all
-     * receiver-requestable event types known to the registry are requested.
+     * Create-time only: comma-separated list of the SSF event types the receiver should handle,
+     * as registry aliases (e.g. {@code CaepSessionRevoked}) or full event type URIs for custom
+     * events. When the receiver is created, an SSF event mapper is created for each of them and
+     * the value is removed from the config again: afterwards the mappers alone define which
+     * events are handled and requested from the transmitter.
      */
-    public static final String SUPPORTED_EVENT_TYPES = "supportedEventTypes";
+    public static final String INITIAL_EVENT_TYPES = "initialEventTypes";
 
     public static final String PUSH_AUTHORIZATION_HEADER = "pushAuthorizationHeader";
 
@@ -239,6 +278,50 @@ public class SsfReceiverRegistrationProviderConfig extends IdentityProviderModel
         }
     }
 
+    /**
+     * @return the alias of the linked identity provider or {@code null} if none is configured
+     */
+    public String getLinkedIdentityProviderAlias() {
+        String alias = getConfig().get(LINKED_IDENTITY_PROVIDER_ALIAS);
+        return alias == null || alias.isBlank() ? null : alias.trim();
+    }
+
+    public void setLinkedIdentityProviderAlias(String alias) {
+        if (alias == null || alias.isBlank()) {
+            getConfig().remove(LINKED_IDENTITY_PROVIDER_ALIAS);
+        } else {
+            getConfig().put(LINKED_IDENTITY_PROVIDER_ALIAS, alias);
+        }
+    }
+
+    public boolean isRestrictToLinkedIdentityProvider() {
+        return !"false".equalsIgnoreCase(getConfig().get(RESTRICT_TO_LINKED_IDENTITY_PROVIDER));
+    }
+
+    public void setRestrictToLinkedIdentityProvider(boolean restrict) {
+        getConfig().put(RESTRICT_TO_LINKED_IDENTITY_PROVIDER, String.valueOf(restrict));
+    }
+
+    public Long getStreamLastRefreshedAt() {
+        String value = getConfig().get(STREAM_LAST_REFRESHED_AT);
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        try {
+            return Long.valueOf(value);
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    public void setStreamLastRefreshedAt(Long lastRefreshedAt) {
+        if (lastRefreshedAt == null) {
+            getConfig().remove(STREAM_LAST_REFRESHED_AT);
+        } else {
+            getConfig().put(STREAM_LAST_REFRESHED_AT, String.valueOf(lastRefreshedAt));
+        }
+    }
+
     public String getStreamAudience() {
         return getConfig().get(STREAM_AUDIENCE);
     }
@@ -314,24 +397,24 @@ public class SsfReceiverRegistrationProviderConfig extends IdentityProviderModel
         getConfig().put(SCOPE, scope);
     }
 
-    public String getSupportedEventTypes() {
-        return getConfig().get(SUPPORTED_EVENT_TYPES);
+    public String getInitialEventTypes() {
+        return getConfig().get(INITIAL_EVENT_TYPES);
     }
 
-    public void setSupportedEventTypes(String supportedEventTypes) {
-        if (supportedEventTypes == null || supportedEventTypes.isBlank()) {
-            getConfig().remove(SUPPORTED_EVENT_TYPES);
+    public void setInitialEventTypes(String initialEventTypes) {
+        if (initialEventTypes == null || initialEventTypes.isBlank()) {
+            getConfig().remove(INITIAL_EVENT_TYPES);
         } else {
-            getConfig().put(SUPPORTED_EVENT_TYPES, supportedEventTypes);
+            getConfig().put(INITIAL_EVENT_TYPES, initialEventTypes);
         }
     }
 
     /**
-     * The configured supported event types as a set of aliases and/or full event type URIs,
-     * or an empty set when unset.
+     * The {@link #INITIAL_EVENT_TYPES initial event types} as an ordered set of aliases and/or full
+     * event type URIs, or an empty set when unset.
      */
-    public Set<String> supportedEventTypes() {
-        String raw = getSupportedEventTypes();
+    public Set<String> initialEventTypes() {
+        String raw = getInitialEventTypes();
         if (raw == null || raw.isBlank()) {
             return Set.of();
         }
@@ -384,12 +467,119 @@ public class SsfReceiverRegistrationProviderConfig extends IdentityProviderModel
         getConfig().put(EXPECTED_SIGNATURE_ALGORITHMS, String.join(",", expectedSignatureAlgorithms));
     }
 
+    /**
+     * Carries server-owned stream state over from the stored configuration when an update does
+     * not contain it.
+     *
+     * <p>An identity provider update replaces the whole config map. Stream state is written by
+     * the server at runtime and unknown to tooling that only declares the operator settings, e.g.
+     * Terraform — without this an apply from such a tool would silently detach the receiver from
+     * its stream. Preserved are:
+     * <ul>
+     *     <li>everything below {@link #SERVER_MANAGED_STREAM_PREFIX},</li>
+     *     <li>for a Keycloak-managed stream also the stream id, the generated push authorization
+     *     header and the audience adopted from the transmitter.</li>
+     * </ul>
+     * Values that are present in the update always win. To deliberately drop a Keycloak-managed
+     * stream, delete the stream instead of clearing its id.
+     */
+    public void preserveServerManagedState(IdentityProviderModel stored) {
+
+        if (stored == null || stored.getConfig() == null) {
+            return;
+        }
+
+        Map<String, String> storedConfig = stored.getConfig();
+        storedConfig.forEach((key, value) -> {
+            if (key.startsWith(SERVER_MANAGED_STREAM_PREFIX)) {
+                getConfig().putIfAbsent(key, value);
+            }
+        });
+
+        if (STREAM_MANAGED_BY_KEYCLOAK.equals(storedConfig.get(STREAM_MANAGED_BY))) {
+            for (String key : List.of(STREAM_ID, PUSH_AUTHORIZATION_HEADER, STREAM_AUDIENCE)) {
+                String storedValue = storedConfig.get(key);
+                String value = getConfig().get(key);
+                if (storedValue != null && (value == null || value.isBlank())) {
+                    getConfig().put(key, storedValue);
+                }
+            }
+        }
+    }
+
+    /**
+     * Looks up the stored configuration of this receiver, if it already exists, and
+     * {@link #preserveServerManagedState(IdentityProviderModel) preserves} its server-owned state.
+     *
+     * <p>{@link #validate(RealmModel)} is the only hook that sees the submitted configuration of
+     * an identity provider update before it is persisted, but it is not handed the session, hence
+     * the lookup via {@link KeycloakSessionUtil}.
+     */
+    protected void preserveServerManagedState(RealmModel realm) {
+
+        KeycloakSession session = KeycloakSessionUtil.getKeycloakSession();
+        if (session == null || realm == null || getAlias() == null) {
+            return;
+        }
+
+        RealmModel contextRealm = session.getContext().getRealm();
+        if (contextRealm == null || !contextRealm.getId().equals(realm.getId())) {
+            return;
+        }
+
+        IdentityProviderModel stored = session.identityProviders().getByAlias(getAlias());
+        if (stored != null && getProviderId() != null && getProviderId().equals(stored.getProviderId())) {
+            preserveServerManagedState(stored);
+        }
+
+        requireViewPermissionForLinkedIdentityProvider(session, realm, stored);
+    }
+
+    /**
+     * Linking the receiver to an identity provider makes the receiver act on the users of that
+     * identity provider and, with {@link TransmitterAuthMethod#LINKED_IDENTITY_PROVIDER}, use its
+     * client credentials. Setting or changing the link therefore requires that the administrator
+     * is allowed to view identity providers.
+     *
+     * <p>Only applies to requests of an authenticated administrator: there is none e.g. for a
+     * realm import at startup.
+     */
+    protected void requireViewPermissionForLinkedIdentityProvider(KeycloakSession session, RealmModel realm, IdentityProviderModel stored) {
+
+        String linkedAlias = getLinkedIdentityProviderAlias();
+        if (linkedAlias == null) {
+            return;
+        }
+
+        String storedLinkedAlias = stored != null && stored.getConfig() != null
+                ? stored.getConfig().get(LINKED_IDENTITY_PROVIDER_ALIAS) : null;
+        if (linkedAlias.equals(storedLinkedAlias)) {
+            // unchanged
+            return;
+        }
+
+        AdminAuth adminAuth = AdminAuth.getRealmAdminAuth(session).orElse(null);
+        if (adminAuth == null) {
+            return;
+        }
+
+        if (!AdminPermissions.evaluator(session, realm, adminAuth).realm().canViewIdentityProviders()) {
+            throw new ForbiddenException("Not allowed to link the SSF receiver to an identity provider");
+        }
+    }
+
     @Override
     public void validate(RealmModel realm) {
         super.validate(realm);
 
+        preserveServerManagedState(realm);
+
         TransmitterAuthMethod authMethod = getTransmitterAuthMethod();
-        if (authMethod == TransmitterAuthMethod.CLIENT_CREDENTIALS) {
+        if (authMethod == TransmitterAuthMethod.LINKED_IDENTITY_PROVIDER) {
+            if (getLinkedIdentityProviderAlias() == null) {
+                throw new IllegalArgumentException("linkedIdentityProviderAlias is required when using LINKED_IDENTITY_PROVIDER authentication");
+            }
+        } else if (authMethod == TransmitterAuthMethod.CLIENT_CREDENTIALS) {
             if (isBlank(getTokenUrl())) {
                 throw new IllegalArgumentException("tokenUrl is required when using CLIENT_CREDENTIALS authentication");
             }
@@ -406,6 +596,10 @@ public class SsfReceiverRegistrationProviderConfig extends IdentityProviderModel
         }
 
         validateExpectedSignatureAlgorithms();
+
+        if (getAlias() != null && getAlias().equals(getLinkedIdentityProviderAlias())) {
+            throw new IllegalArgumentException("linkedIdentityProviderAlias must refer to another identity provider");
+        }
     }
 
     /**
@@ -446,6 +640,12 @@ public class SsfReceiverRegistrationProviderConfig extends IdentityProviderModel
     public static enum TransmitterAuthMethod {
         STATIC_TOKEN,
         CLIENT_CREDENTIALS,
+        /**
+         * Client credentials grant with the token endpoint, client id, client secret and client
+         * authentication method of the {@link #LINKED_IDENTITY_PROVIDER_ALIAS linked identity provider},
+         * for transmitters where one client is used for both the logins and the stream management.
+         */
+        LINKED_IDENTITY_PROVIDER,
     }
 
     public static enum TransmitterTokenType {

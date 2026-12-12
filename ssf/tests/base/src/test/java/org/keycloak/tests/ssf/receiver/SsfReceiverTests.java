@@ -181,6 +181,8 @@ public class SsfReceiverTests {
         config.put("transmitterToken", "dummy-transmitter-token");
         config.put("transmitterTokenType", "ACCESS_TOKEN");
         config.put("pushAuthorizationHeader", "expected-push-auth-header");
+        // creates the SSF event mapper that ends the sessions of a user on session-revoked
+        config.put("initialEventTypes", "CaepSessionRevoked");
         // The mock transmitter in this test signs SETs with an ES256 key
         // (see keyWrapper setup in @BeforeEach). The receiver's JWS alg
         // allow-list defaults to {RS256} per CAEP interop profile §2.6, so
@@ -368,6 +370,58 @@ public class SsfReceiverTests {
     }
 
     @Test
+    public void testAdHocStreamCreationRequiresEventMappers() throws IOException {
+
+        String receiverAlias = "no-mappers-transmitter";
+
+        // no event types selected: the receiver is created without SSF event mappers
+        var receiverRegistration = new IdentityProviderRepresentation();
+        receiverRegistration.setAlias(receiverAlias);
+        receiverRegistration.setProviderId("ssf-receiver");
+        receiverRegistration.setEnabled(true);
+        Map<String, String> config = new HashMap<>();
+        config.put("issuer", "http://127.0.0.1:8500");
+        config.put("transmitterToken", "dummy-transmitter-token");
+        // linked to an identity provider that does not exist
+        config.put("linkedIdentityProviderAlias", "does-not-exist");
+        receiverRegistration.setConfig(config);
+
+        realm.admin().identityProviders().create(receiverRegistration);
+
+        try {
+            Assertions.assertTrue(realm.admin().identityProviders().get(receiverAlias).getMappers().isEmpty(),
+                    "a receiver created without selected event types should have no mappers");
+
+            // the dangling link is reported, subjects cannot be resolved to users in that state
+            String syncStatusUrl = keycloakUrls.getAdmin() + "/realms/" + realm.getName() + "/ssf/receivers/" + receiverAlias + "/stream/sync-status";
+            try (SimpleHttpResponse response = http.doGet(syncStatusUrl)
+                    .auth(adminClient.tokenManager().getAccessTokenString())
+                    .asResponse()) {
+                Assertions.assertEquals(200, response.getStatus());
+                Map<?, ?> status = response.asJson(Map.class);
+                Assertions.assertEquals("does-not-exist", status.get("linkedIdentityProviderAlias"));
+                Assertions.assertEquals(Boolean.TRUE, status.get("linkedIdentityProviderMissing"));
+            }
+
+            // a stream that requests no events would silently do nothing, so it is rejected
+            String streamUrl = keycloakUrls.getAdmin() + "/realms/" + realm.getName() + "/ssf/receivers/" + receiverAlias + "/stream";
+            try (SimpleHttpResponse response = http.doPost(streamUrl)
+                    .auth(adminClient.tokenManager().getAccessTokenString())
+                    .entity(new StringEntity(""))
+                    .asResponse()) {
+                Assertions.assertEquals(400, response.getStatus(), "Stream creation without event mappers should be rejected");
+                Map<?, ?> body = response.asJson(Map.class);
+                Assertions.assertTrue(String.valueOf(body.get("description")).contains("mapper"),
+                        "The failure should point to the missing event mappers: " + body);
+            }
+
+            Assertions.assertNull(realm.admin().identityProviders().get(receiverAlias).toRepresentation().getConfig().get("streamId"));
+        } finally {
+            realm.admin().identityProviders().get(receiverAlias).remove();
+        }
+    }
+
+    @Test
     public void testAdHocStreamCreationAndDeletion() throws IOException {
 
         String adhocReceiverAlias = "adhoc-transmitter";
@@ -434,8 +488,8 @@ public class SsfReceiverTests {
         adhocConfig.put("description", "Ad-hoc stream SSF Receiver");
         adhocConfig.put("issuer", "http://127.0.0.1:8500");
         adhocConfig.put("transmitterToken", "dummy-transmitter-token");
-        // restrict events_requested via the supported event alias list
-        adhocConfig.put("supportedEventTypes", "CaepSessionRevoked");
+        // the selected event types become SSF event mappers, which define events_requested
+        adhocConfig.put("initialEventTypes", "CaepSessionRevoked");
         adhocReceiverRegistration.setConfig(adhocConfig);
 
         realm.admin().identityProviders().create(adhocReceiverRegistration);
@@ -476,12 +530,12 @@ public class SsfReceiverTests {
                     "delivery should carry a generated push authorization header: " + createBody);
             Assertions.assertTrue(createBody.contains("\"events_requested\""),
                     "stream creation should request event types: " + createBody);
-            // The configured supported event alias is resolved to its full event type URI...
+            // The selected event alias is resolved to its full event type URI...
             Assertions.assertTrue(createBody.contains("https://schemas.openid.net/secevent/caep/event-type/session-revoked"),
-                    "events_requested should contain the resolved supported event type: " + createBody);
+                    "events_requested should contain the resolved selected event type: " + createBody);
             // ...and unlisted event types are not requested
             Assertions.assertFalse(createBody.contains("credential-change"),
-                    "events_requested should only contain the configured supported event types: " + createBody);
+                    "events_requested should only contain the selected event types: " + createBody);
 
             // The transmitter-assigned stream state is persisted in the receiver config
             Map<String, String> persistedConfig = realm.admin().identityProviders().get(adhocReceiverAlias)

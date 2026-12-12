@@ -38,6 +38,9 @@ export const AddMapperForm = ({
 
   const syncModes = ["inherit", "import", "legacy", "force"];
 
+  // sync modes are a broker login concept and do not apply to SSF events
+  const isSsfEventMapper = mapperType.id === "ssf-event-mapper";
+
   return (
     <>
       {!id && (
@@ -50,16 +53,18 @@ export const AddMapperForm = ({
           }}
         />
       )}
-      <SelectControl
-        name="config.syncMode"
-        label={t("syncModeOverride")}
-        labelIcon={t("syncModeOverrideHelp")}
-        options={syncModes.map((option) => ({
-          key: option.toUpperCase(),
-          value: t(`syncModes.${option}`),
-        }))}
-        controller={{ defaultValue: syncModes[0].toUpperCase() }}
-      />
+      {!isSsfEventMapper && (
+        <SelectControl
+          name="config.syncMode"
+          label={t("syncModeOverride")}
+          labelIcon={t("syncModeOverrideHelp")}
+          options={syncModes.map((option) => ({
+            key: option.toUpperCase(),
+            value: t(`syncModes.${option}`),
+          }))}
+          controller={{ defaultValue: syncModes[0].toUpperCase() }}
+        />
+      )}
       <FormGroup
         label={t("mapperType")}
         labelIcon={

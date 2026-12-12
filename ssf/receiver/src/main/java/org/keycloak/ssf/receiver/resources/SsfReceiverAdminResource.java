@@ -1,6 +1,11 @@
 package org.keycloak.ssf.receiver.resources;
 
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.GET;
@@ -97,6 +102,7 @@ public class SsfReceiverAdminResource {
     @Operation(summary = "Create an SSF stream for the given receiver at the remote transmitter.")
     @APIResponses(value = {
             @APIResponse(responseCode = "201", description = "Created"),
+            @APIResponse(responseCode = "400", description = "Bad Request"),
             @APIResponse(responseCode = "404", description = "Not Found"),
             @APIResponse(responseCode = "409", description = "Conflict"),
     })
@@ -125,6 +131,10 @@ public class SsfReceiverAdminResource {
             LOG.warn("Failed to create stream for receiver: " + receiverAlias, e);
             if (e.getStatusCode() == Response.Status.CONFLICT.getStatusCode()) {
                 throw SsfSetPushDeliveryFailureResponse.newFailureResponse(Response.Status.CONFLICT,
+                        SsfSetPushDeliveryFailureResponse.ERROR_INVALID_REQUEST, e.getMessage());
+            }
+            if (e.getStatusCode() == Response.Status.BAD_REQUEST.getStatusCode()) {
+                throw SsfSetPushDeliveryFailureResponse.newFailureResponse(Response.Status.BAD_REQUEST,
                         SsfSetPushDeliveryFailureResponse.ERROR_INVALID_REQUEST, e.getMessage());
             }
             throw SsfSetPushDeliveryFailureResponse.newFailureResponse(Response.Status.INTERNAL_SERVER_ERROR,
@@ -212,6 +222,87 @@ public class SsfReceiverAdminResource {
     }
 
     /**
+     * Describes how the SSF event mappers of the given receiver relate to its stream: which mapper
+     * event types the stream does not request yet, which ones the transmitter does not deliver,
+     * and the resulting state per mapper. Computed from the persisted stream state, the remote
+     * transmitter is not called.
+     *
+     * <p>
+     * The endpoint is available via {@code $KC_ADMIN_URL/admin/realms/{realm}/ssf/receivers/{receiverAlias}/stream/sync-status}
+     */
+    @Tag(name = KeycloakOpenAPI.Ssf.Tags.RECEIVER)
+    @Operation(summary = "Describe how the SSF event mappers of the given receiver relate to its stream.")
+    @APIResponses(value = {
+            @APIResponse(responseCode = "200", description = "OK"),
+            @APIResponse(responseCode = "404", description = "Not Found"),
+    })
+    @GET
+    @Path("/{receiverAlias}/stream/sync-status")
+    @Produces(MediaType.APPLICATION_JSON)
+    public Response getStreamSyncStatus(@PathParam("receiverAlias") String receiverAlias) {
+
+        auth.realm().requireViewIdentityProviders();
+
+        SsfReceiver receiver = lookupReceiver(receiverAlias);
+        if (receiver == null) {
+            return Response.status(Response.Status.NOT_FOUND).type(MediaType.APPLICATION_JSON_TYPE).build();
+        }
+
+        return Response.ok(receiver.getStreamSyncStatus()).type(MediaType.APPLICATION_JSON).build();
+    }
+
+    /**
+     * Updates the events requested by the stream of the given receiver at the remote transmitter
+     * to the event types handled by its SSF event mappers, and persists the resulting stream
+     * state. Only supported for streams created by Keycloak.
+     *
+     * <p>
+     * The endpoint is available via {@code $KC_ADMIN_URL/admin/realms/{realm}/ssf/receivers/{receiverAlias}/stream/sync}
+     */
+    @Tag(name = KeycloakOpenAPI.Ssf.Tags.RECEIVER)
+    @Operation(summary = "Sync the events requested by the SSF stream of the given receiver with its SSF event mappers.")
+    @APIResponses(value = {
+            @APIResponse(responseCode = "200", description = "OK"),
+            @APIResponse(responseCode = "400", description = "Bad Request"),
+            @APIResponse(responseCode = "404", description = "Not Found"),
+            @APIResponse(responseCode = "409", description = "Conflict"),
+    })
+    @POST
+    @Path("/{receiverAlias}/stream/sync")
+    @Produces(MediaType.APPLICATION_JSON)
+    public Response syncStream(@PathParam("receiverAlias") String receiverAlias) {
+
+        auth.realm().requireManageIdentityProviders();
+
+        SsfReceiver receiver = lookupReceiver(receiverAlias);
+        if (receiver == null || receiver.getConfig().getStreamId() == null || receiver.getConfig().getStreamId().isBlank()) {
+            return Response.status(Response.Status.NOT_FOUND).type(MediaType.APPLICATION_JSON_TYPE).build();
+        }
+
+        try {
+            receiver.syncStream();
+            return Response.ok(receiver.getStreamSyncStatus()).type(MediaType.APPLICATION_JSON).build();
+        } catch (SsfStreamManagementException e) {
+            LOG.warn("Failed to sync stream for receiver: " + receiverAlias, e);
+            if (e.getStatusCode() == Response.Status.CONFLICT.getStatusCode()) {
+                throw SsfSetPushDeliveryFailureResponse.newFailureResponse(Response.Status.CONFLICT,
+                        SsfSetPushDeliveryFailureResponse.ERROR_INVALID_REQUEST, e.getMessage());
+            }
+            if (e.getStatusCode() == Response.Status.BAD_REQUEST.getStatusCode()) {
+                throw SsfSetPushDeliveryFailureResponse.newFailureResponse(Response.Status.BAD_REQUEST,
+                        SsfSetPushDeliveryFailureResponse.ERROR_INVALID_REQUEST, e.getMessage());
+            }
+            throw SsfSetPushDeliveryFailureResponse.newFailureResponse(Response.Status.INTERNAL_SERVER_ERROR,
+                    SsfSetPushDeliveryFailureResponse.ERROR_INTERNAL_ERROR,
+                    "Stream sync failed. The transmitter may not support stream updates, in which case the stream has to be deleted and created again.");
+        } catch (Exception e) {
+            LOG.warn("Failed to sync stream for receiver: " + receiverAlias, e);
+            throw SsfSetPushDeliveryFailureResponse.newFailureResponse(Response.Status.INTERNAL_SERVER_ERROR,
+                    SsfSetPushDeliveryFailureResponse.ERROR_INTERNAL_ERROR, "Stream sync failed");
+        }
+    }
+
+    /**
      * Deletes the configured stream of the given receiver at the remote transmitter and clears the
      * persisted stream state. Only the locally configured stream id is ever deleted — never other
      * streams the caller may own at the transmitter.
@@ -279,6 +370,76 @@ public class SsfReceiverAdminResource {
                 .toList();
 
         return Response.ok(eventAliases).type(MediaType.APPLICATION_JSON).build();
+    }
+
+    /**
+     * Lists the SSF event types that can be selected for an SSF event mapper of the given receiver:
+     * the event types known to the event registry and, if the receiver has a stream, the event
+     * types the transmitter supports for it. Each entry carries the event type URI, its alias if
+     * it has one, and whether the transmitter supports it ({@code null} if not known, e.g. without
+     * a stream).
+     *
+     * <p>
+     * The endpoint is available via {@code $KC_ADMIN_URL/admin/realms/{realm}/ssf/receivers/{receiverAlias}/event-types}
+     */
+    @Tag(name = KeycloakOpenAPI.Ssf.Tags.RECEIVER)
+    @Operation(summary = "List the SSF event types selectable for the SSF event mappers of the given receiver.")
+    @APIResponses(value = {
+            @APIResponse(responseCode = "200", description = "OK"),
+            @APIResponse(responseCode = "404", description = "Not Found"),
+    })
+    @GET
+    @Path("/{receiverAlias}/event-types")
+    @Produces(MediaType.APPLICATION_JSON)
+    public Response getEventTypes(@PathParam("receiverAlias") String receiverAlias) {
+
+        auth.realm().requireViewIdentityProviders();
+
+        SsfReceiver receiver = lookupReceiver(receiverAlias);
+        if (receiver == null) {
+            return Response.status(Response.Status.NOT_FOUND).type(MediaType.APPLICATION_JSON_TYPE).build();
+        }
+
+        SsfEventRegistry registry = SsfEventRegistry.of(session);
+
+        // persisted as comma-separated aliases or event type URIs
+        Set<String> supportedByTransmitter = new LinkedHashSet<>();
+        String storedSupported = receiver.getConfig().getStreamEventsSupported();
+        if (storedSupported != null && !storedSupported.isBlank()) {
+            for (String aliasOrEventType : storedSupported.split(",")) {
+                String trimmed = aliasOrEventType.trim();
+                if (!trimmed.isEmpty()) {
+                    String eventType = registry != null ? registry.resolveEventTypeForAlias(trimmed) : null;
+                    supportedByTransmitter.add(eventType != null ? eventType : trimmed);
+                }
+            }
+        }
+        boolean supportKnown = !supportedByTransmitter.isEmpty();
+
+        Set<String> eventTypes = new LinkedHashSet<>();
+        if (registry != null) {
+            eventTypes.addAll(registry.getReceiverRequestableEventTypes());
+        }
+        eventTypes.addAll(supportedByTransmitter);
+
+        List<Map<String, Object>> result = eventTypes.stream()
+                .map(eventType -> {
+                    Map<String, Object> entry = new LinkedHashMap<>();
+                    String alias = registry != null ? registry.resolveAliasForEventType(eventType) : null;
+                    if (alias != null) {
+                        entry.put("alias", alias);
+                    }
+                    entry.put("eventType", eventType);
+                    if (supportKnown) {
+                        entry.put("supportedByTransmitter", supportedByTransmitter.contains(eventType));
+                    }
+                    return entry;
+                })
+                .sorted(Comparator.comparing(entry -> String.valueOf(entry.getOrDefault("alias", entry.get("eventType"))),
+                        String.CASE_INSENSITIVE_ORDER))
+                .toList();
+
+        return Response.ok(result).type(MediaType.APPLICATION_JSON).build();
     }
 
     protected SsfReceiver lookupReceiver(String receiverAlias) {

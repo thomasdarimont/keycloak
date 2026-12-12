@@ -1,12 +1,24 @@
 package org.keycloak.ssf.receiver;
 
+import java.util.HashSet;
+import java.util.Set;
+
 import org.keycloak.Config;
 import org.keycloak.common.Profile;
+import org.keycloak.models.IdentityProviderMapperModel;
 import org.keycloak.models.IdentityProviderModel;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.KeycloakSessionFactory;
 import org.keycloak.models.RealmModel;
 import org.keycloak.provider.EnvironmentDependentProviderFactory;
+import org.keycloak.ssf.event.SsfEventRegistry;
+import org.keycloak.ssf.event.caep.CaepCredentialChange;
+import org.keycloak.ssf.event.caep.CaepSessionRevoked;
+import org.keycloak.ssf.event.risc.RiscAccountDisabled;
+import org.keycloak.ssf.event.risc.RiscAccountPurged;
+import org.keycloak.ssf.receiver.event.mapper.EndSessionsSsfEventAction;
+import org.keycloak.ssf.receiver.event.mapper.IgnoreSsfEventAction;
+import org.keycloak.ssf.receiver.event.mapper.SsfEventMapper;
 import org.keycloak.ssf.receiver.registration.SsfReceiverRegistrationProviderConfig;
 import org.keycloak.ssf.receiver.registration.SsfReceiverRegistrationProviderFactory;
 
@@ -33,10 +45,92 @@ public class DefaultSsfReceiverProviderFactory implements SsfReceiverProviderFac
     @Override
     public void postInit(KeycloakSessionFactory keycloakSessionFactory) {
         keycloakSessionFactory.register(event -> {
-            if (event instanceof RealmModel.IdentityProviderRemovedEvent removedEvent) {
+            if (event instanceof RealmModel.IdentityProviderCreatedEvent createdEvent) {
+                onIdentityProviderCreated(createdEvent);
+            } else if (event instanceof RealmModel.IdentityProviderRemovedEvent removedEvent) {
                 onIdentityProviderRemoved(removedEvent);
             }
         });
+    }
+
+    /**
+     * Creates the SSF event mappers of a newly created SSF Receiver identity provider from its
+     * {@link SsfReceiverRegistrationProviderConfig#INITIAL_EVENT_TYPES initial event types} and
+     * removes the selection from the receiver config again, so that the mappers are the only
+     * place that defines which events are handled.
+     *
+     * <p>A receiver created without a selection starts without mappers and handles no events.
+     * That is also the case for a receiver restored by a realm import: the selection is never
+     * part of an export, and its mappers are imported as they were.
+     */
+    protected void onIdentityProviderCreated(RealmModel.IdentityProviderCreatedEvent createdEvent) {
+        IdentityProviderModel createdIdp = createdEvent.getCreatedIdentityProvider();
+        if (!SsfReceiverRegistrationProviderFactory.PROVIDER_ID.equals(createdIdp.getProviderId())) {
+            return;
+        }
+
+        Set<String> initialEventTypes = new SsfReceiverRegistrationProviderConfig(createdIdp).initialEventTypes();
+        if (initialEventTypes.isEmpty()) {
+            return;
+        }
+
+        KeycloakSession session = createdEvent.getKeycloakSession();
+        String receiverAlias = createdIdp.getAlias();
+
+        SsfEventRegistry registry = SsfEventRegistry.of(session);
+        Set<String> mapperNames = new HashSet<>();
+        for (String aliasOrEventType : initialEventTypes) {
+            String resolved = registry != null ? registry.resolveEventTypeForAlias(aliasOrEventType) : null;
+            String eventType = resolved != null ? resolved : aliasOrEventType;
+            session.identityProviders().createMapper(
+                    initialEventMapper(receiverAlias, uniqueMapperName(eventType, mapperNames), eventType, registry));
+        }
+        LOG.debugf("Created initial SSF event mappers. realm=%s receiver=%s eventTypes=%s",
+                createdEvent.getRealm().getName(), receiverAlias, initialEventTypes);
+
+        createdIdp.getConfig().remove(SsfReceiverRegistrationProviderConfig.INITIAL_EVENT_TYPES);
+        session.identityProviders().update(createdIdp);
+    }
+
+    /**
+     * Event types which indicate that sessions established through the transmitter can no longer
+     * be trusted. Their initial mapper ends the sessions of the user.
+     */
+    protected static final Set<String> SESSION_ENDING_EVENT_TYPES = Set.of(
+            CaepSessionRevoked.TYPE, CaepCredentialChange.TYPE, RiscAccountDisabled.TYPE, RiscAccountPurged.TYPE);
+
+    /**
+     * The initial mapper for a selected event type: {@link #SESSION_ENDING_EVENT_TYPES session ending events}
+     * end the sessions of the user. For every other event type there is no generally sensible
+     * reaction, so it is ignored but recorded, which makes the events visible until an action is chosen.
+     */
+    protected IdentityProviderMapperModel initialEventMapper(String receiverAlias, String mapperName, String eventType, SsfEventRegistry registry) {
+
+        // the mapper refers to the event by its alias where there is one, which is easier to read than the URI
+        String alias = registry != null ? registry.resolveAliasForEventType(eventType) : null;
+        String configuredEventType = alias != null ? alias : eventType;
+
+        if (SESSION_ENDING_EVENT_TYPES.contains(eventType)) {
+            return SsfEventMapper.createModel(receiverAlias, mapperName, configuredEventType, EndSessionsSsfEventAction.ID);
+        }
+        IdentityProviderMapperModel mapper = SsfEventMapper.createModel(receiverAlias, mapperName, configuredEventType, IgnoreSsfEventAction.ID);
+        mapper.getConfig().put(SsfEventMapper.RECORD_EVENT, "true");
+        return mapper;
+    }
+
+    /**
+     * Derives a mapper name from the last path segment of the event type URI, e.g. {@code session-revoked}.
+     */
+    protected String uniqueMapperName(String eventType, Set<String> usedNames) {
+        String trimmed = eventType.endsWith("/") ? eventType.substring(0, eventType.length() - 1) : eventType;
+        int lastSlash = trimmed.lastIndexOf('/');
+        String baseName = lastSlash >= 0 && lastSlash < trimmed.length() - 1 ? trimmed.substring(lastSlash + 1) : trimmed;
+
+        String name = baseName;
+        for (int i = 2; !usedNames.add(name); i++) {
+            name = baseName + "-" + i;
+        }
+        return name;
     }
 
     /**
