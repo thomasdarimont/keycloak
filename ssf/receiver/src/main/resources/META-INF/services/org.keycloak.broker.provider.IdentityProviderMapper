@@ -1,1 +1,7 @@
-org.keycloak.ssf.receiver.event.mapper.SsfEventMapper
+org.keycloak.ssf.receiver.event.mapper.SsfSessionRevokedMapper
+org.keycloak.ssf.receiver.event.mapper.SsfCredentialChangeMapper
+org.keycloak.ssf.receiver.event.mapper.SsfAccountDisabledMapper
+org.keycloak.ssf.receiver.event.mapper.SsfAccountEnabledMapper
+org.keycloak.ssf.receiver.event.mapper.SsfAccountPurgedMapper
+org.keycloak.ssf.receiver.event.mapper.SsfWorkflowTriggerMapper
+org.keycloak.ssf.receiver.event.mapper.SsfCustomEventMapper

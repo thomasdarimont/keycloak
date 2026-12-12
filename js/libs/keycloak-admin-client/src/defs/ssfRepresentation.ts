@@ -130,6 +130,13 @@ export interface SsfReceiverMapperStatusRepresentation {
   state?: SsfReceiverMapperState;
   /** State per handled event type, keyed by full event type URI. */
   eventTypes?: Record<string, SsfReceiverMapperState>;
+  /**
+   * The handled event types in the order of eventTypes, as alias where the
+   * event type has one and as full event type URI otherwise.
+   */
+  eventAliases?: string[];
+  /** Ids of the actions the mapper executes for an event, in execution order. */
+  actions?: string[];
 }
 
 /**

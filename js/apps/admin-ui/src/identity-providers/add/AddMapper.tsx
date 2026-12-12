@@ -184,7 +184,10 @@ export default function AddMapper() {
   }
 
   const isSsfReceiver = providerId === "ssf-receiver";
-  const isSsfEventMapper = currentMapper.id === "ssf-event-mapper";
+  // mapper types that let the event be chosen, others handle a fixed event
+  const hasSsfEventTypeProperty = !!currentMapper.properties?.some(
+    ({ name }) => name === SSF_EVENT_TYPE_PROPERTY,
+  );
 
   return (
     <PageSection variant="light">
@@ -260,12 +263,16 @@ export default function AddMapper() {
                 mapperTypes={mapperTypes}
                 updateMapperType={setCurrentMapper}
                 mapperType={currentMapper}
+                // sync modes are a broker login concept, SSF events have none
+                supportsSyncMode={!isSsfReceiver}
               />
-              {isSsfEventMapper && <SsfEventTypeSelect receiverAlias={alias} />}
+              {hasSsfEventTypeProperty && (
+                <SsfEventTypeSelect receiverAlias={alias} />
+              )}
               <IdentityProviderContextProvider value={idp}>
                 <DynamicComponents
                   properties={
-                    isSsfEventMapper
+                    hasSsfEventTypeProperty
                       ? // the event type is selected above
                         currentMapper.properties.filter(
                           ({ name }) => name !== SSF_EVENT_TYPE_PROPERTY,

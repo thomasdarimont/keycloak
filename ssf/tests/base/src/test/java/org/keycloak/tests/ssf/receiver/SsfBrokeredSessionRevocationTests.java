@@ -22,6 +22,7 @@ import org.keycloak.events.Details;
 import org.keycloak.events.EventType;
 import org.keycloak.http.simple.SimpleHttp;
 import org.keycloak.http.simple.SimpleHttpResponse;
+import org.keycloak.models.Constants;
 import org.keycloak.models.IdentityProviderModel;
 import org.keycloak.models.workflow.DisableUserStepProviderFactory;
 import org.keycloak.representations.idm.ClientRepresentation;
@@ -43,16 +44,19 @@ import org.keycloak.ssf.event.risc.RiscAccountDisabled;
 import org.keycloak.ssf.event.risc.RiscAccountEnabled;
 import org.keycloak.ssf.event.risc.RiscAccountPurged;
 import org.keycloak.ssf.receiver.event.SsfReceiverEventTypes;
-import org.keycloak.ssf.receiver.event.mapper.DisableUserSsfEventAction;
 import org.keycloak.ssf.receiver.event.mapper.EnableUserSsfEventAction;
 import org.keycloak.ssf.receiver.event.mapper.EndLinkedIdpSessionsSsfEventAction;
-import org.keycloak.ssf.receiver.event.mapper.EndOfflineSessionsSsfEventAction;
-import org.keycloak.ssf.receiver.event.mapper.EndSessionsSsfEventAction;
 import org.keycloak.ssf.receiver.event.mapper.IgnoreSsfEventAction;
 import org.keycloak.ssf.receiver.event.mapper.PurgeLinkedUserSsfEventAction;
+import org.keycloak.ssf.receiver.event.mapper.SsfAccountDisabledMapper;
+import org.keycloak.ssf.receiver.event.mapper.SsfAccountEnabledMapper;
+import org.keycloak.ssf.receiver.event.mapper.SsfAccountPurgedMapper;
+import org.keycloak.ssf.receiver.event.mapper.SsfCredentialChangeMapper;
+import org.keycloak.ssf.receiver.event.mapper.SsfCustomEventMapper;
 import org.keycloak.ssf.receiver.event.mapper.SsfEventMapper;
-import org.keycloak.ssf.receiver.event.mapper.TriggerWorkflowSsfEventAction;
-import org.keycloak.ssf.receiver.event.mapper.UnlinkUserSsfEventAction;
+import org.keycloak.ssf.receiver.event.mapper.SsfSessionOptions;
+import org.keycloak.ssf.receiver.event.mapper.SsfSessionRevokedMapper;
+import org.keycloak.ssf.receiver.event.mapper.SsfWorkflowTriggerMapper;
 import org.keycloak.ssf.receiver.registration.SsfReceiverRegistrationProviderConfig;
 import org.keycloak.ssf.receiver.registration.SsfReceiverRegistrationProviderFactory;
 import org.keycloak.ssf.transmitter.DefaultSsfTransmitterProviderFactory;
@@ -147,12 +151,15 @@ public class SsfBrokeredSessionRevocationTests {
     static final String USER_OFFLINE = "rita";
     static final String USER_PASSWORD = "test";
 
-    static final Map<String, String> EVENT_ALIASES = Map.of(
-            CaepSessionRevoked.TYPE, "CaepSessionRevoked",
-            CaepCredentialChange.TYPE, "CaepCredentialChange",
-            RiscAccountDisabled.TYPE, "RiscAccountDisabled",
-            RiscAccountPurged.TYPE, "RiscAccountPurged",
-            RiscAccountEnabled.TYPE, "RiscAccountEnabled");
+    /**
+     * The mapper types of the events that have a mapper type of their own, by event type.
+     */
+    static final Map<String, String> TYPED_EVENT_MAPPERS = Map.of(
+            CaepSessionRevoked.TYPE, SsfSessionRevokedMapper.PROVIDER_ID,
+            CaepCredentialChange.TYPE, SsfCredentialChangeMapper.PROVIDER_ID,
+            RiscAccountDisabled.TYPE, SsfAccountDisabledMapper.PROVIDER_ID,
+            RiscAccountPurged.TYPE, SsfAccountPurgedMapper.PROVIDER_ID,
+            RiscAccountEnabled.TYPE, SsfAccountEnabledMapper.PROVIDER_ID);
 
     static final Duration REVOCATION_TIMEOUT = Duration.ofSeconds(10);
 
@@ -270,29 +277,34 @@ public class SsfBrokeredSessionRevocationTests {
 
         var receiver = appRealm.admin().identityProviders().get(SSF_RECEIVER_ALIAS);
         List<IdentityProviderMapperRepresentation> mappers = receiver.getMappers();
-        mappers.forEach(mapper -> Assertions.assertEquals(SsfEventMapper.PROVIDER_ID, mapper.getIdentityProviderMapper()));
 
-        // the mappers refer to the events by alias, also where the selection used the full event type URI
-        Map<String, String> actionByEventType = mappers.stream().collect(Collectors.toMap(
-                mapper -> mapper.getConfig().get(SsfEventMapper.EVENT_TYPE),
-                mapper -> mapper.getConfig().get(SsfEventMapper.ACTION)));
+        // one mapper per selected event, of the mapper type of that event, named after the event
+        Map<String, String> mapperTypeByName = mappers.stream().collect(Collectors.toMap(
+                IdentityProviderMapperRepresentation::getName, IdentityProviderMapperRepresentation::getIdentityProviderMapper));
         Assertions.assertEquals(Map.of(
-                "CaepSessionRevoked", EndSessionsSsfEventAction.ID,
-                "CaepCredentialChange", EndSessionsSsfEventAction.ID,
-                "RiscAccountDisabled", EndSessionsSsfEventAction.ID,
-                "RiscAccountPurged", EndSessionsSsfEventAction.ID,
-                // no generally sensible reaction: ignored, but recorded
-                "RiscAccountEnabled", IgnoreSsfEventAction.ID), actionByEventType);
+                "session-revoked", SsfSessionRevokedMapper.PROVIDER_ID,
+                "credential-change", SsfCredentialChangeMapper.PROVIDER_ID,
+                "account-disabled", SsfAccountDisabledMapper.PROVIDER_ID,
+                "account-purged", SsfAccountPurgedMapper.PROVIDER_ID,
+                "account-enabled", SsfAccountEnabledMapper.PROVIDER_ID), mapperTypeByName);
 
-        Assertions.assertEquals("true", eventMapper(RiscAccountEnabled.TYPE).getConfig().get(SsfEventMapper.RECORD_EVENT));
-        Assertions.assertNull(eventMapper(CaepSessionRevoked.TYPE).getConfig().get(SsfEventMapper.RECORD_EVENT));
+        // configured with explicit defaults: sessions are ended, and only those of the linked identity provider
+        Map<String, String> disabledConfig = eventMapper(RiscAccountDisabled.TYPE).getConfig();
+        Assertions.assertEquals(SsfAccountDisabledMapper.ACTION_END_SESSIONS, disabledConfig.get(SsfEventMapper.ACTION));
+        Assertions.assertEquals(SsfSessionOptions.SCOPE_LINKED_IDP, disabledConfig.get(SsfSessionOptions.SESSION_SCOPE));
+        Assertions.assertEquals("false", disabledConfig.get(SsfSessionOptions.INCLUDE_OFFLINE_SESSIONS));
+        Assertions.assertEquals(SsfAccountPurgedMapper.ACTION_END_SESSIONS,
+                eventMapper(RiscAccountPurged.TYPE).getConfig().get(SsfEventMapper.ACTION));
+        Assertions.assertEquals(SsfSessionOptions.DEFAULT_ALL_SESSIONS_MARKER,
+                eventMapper(CaepSessionRevoked.TYPE).getConfig().get(SsfSessionOptions.ALL_SESSIONS_MARKER));
+        Assertions.assertEquals("false", eventMapper(CaepSessionRevoked.TYPE).getConfig().get(SsfEventMapper.RECORD_EVENT));
 
         // the selection is a create-time input only, afterwards the mappers are the source of truth
         Assertions.assertNull(receiver.toRepresentation().getConfig().get(SsfReceiverRegistrationProviderConfig.INITIAL_EVENT_TYPES));
     }
 
     @Test
-    public void testEventMapperConditionRestrictsAction() {
+    public void testCredentialChangeMapperCanBeLimitedToCredentialTypes() {
 
         IdentityProviderMapperRepresentation mapper = eventMapper(CaepCredentialChange.TYPE);
         Map<String, String> originalConfig = new HashMap<>(mapper.getConfig());
@@ -301,19 +313,18 @@ public class SsfBrokeredSessionRevocationTests {
             Assertions.assertEquals(1, appSessionCount(USER_CONDITION), "brokered login should create a session in the app realm");
 
             // the mapper only applies to changes of an otp credential -> a password change must not end the session
-            mapper.getConfig().put(SsfEventMapper.CONDITION_CLAIM, "credential_type");
-            mapper.getConfig().put(SsfEventMapper.CONDITION_PATTERN, "otp");
+            mapper.getConfig().put(SsfCredentialChangeMapper.CREDENTIAL_TYPES, "otp");
             updateEventMapper(mapper);
 
             resetIdpPassword(USER_CONDITION, "first-" + USER_PASSWORD);
-            Awaitility.await("session of '" + USER_CONDITION + "' to survive a credential change the condition does not match")
+            Awaitility.await("session of '" + USER_CONDITION + "' to survive a change of a credential type the mapper is not limited to")
                     .during(Duration.ofSeconds(3))
                     .atMost(Duration.ofSeconds(5))
                     .pollInterval(Duration.ofMillis(250))
                     .until(() -> appSessionCount(USER_CONDITION) == 1);
 
-            // now the condition matches password changes
-            mapper.getConfig().put(SsfEventMapper.CONDITION_PATTERN, "password|otp");
+            // now the mapper also handles password changes
+            mapper.getConfig().put(SsfCredentialChangeMapper.CREDENTIAL_TYPES, "password" + Constants.CFG_DELIMITER + "otp");
             updateEventMapper(mapper);
 
             resetIdpPassword(USER_CONDITION, "second-" + USER_PASSWORD);
@@ -325,12 +336,12 @@ public class SsfBrokeredSessionRevocationTests {
     }
 
     @Test
-    public void testDisableUserActionDisablesBrokeredUser() {
+    public void testAccountDisabledMapperCanDisableBrokeredUser() {
 
         IdentityProviderMapperRepresentation mapper = eventMapper(RiscAccountDisabled.TYPE);
         Map<String, String> originalConfig = new HashMap<>(mapper.getConfig());
         try {
-            mapper.getConfig().put(SsfEventMapper.ACTION, DisableUserSsfEventAction.ID);
+            mapper.getConfig().put(SsfEventMapper.ACTION, SsfAccountDisabledMapper.ACTION_DISABLE_USER);
             updateEventMapper(mapper);
 
             loginViaBroker(USER_DISABLED_LOCALLY);
@@ -357,7 +368,7 @@ public class SsfBrokeredSessionRevocationTests {
     }
 
     @Test
-    public void testTriggerWorkflowActionActivatesWorkflowForBrokeredUser() {
+    public void testWorkflowTriggerMapperActivatesWorkflowForBrokeredUser() {
 
         // a workflow in the app realm that disables the user it is activated for
         String workflowName = "ssf-disable-user";
@@ -370,14 +381,20 @@ public class SsfBrokeredSessionRevocationTests {
             workflowId = ApiUtil.getCreatedId(response);
         }
 
-        IdentityProviderMapperRepresentation mapper = eventMapper(RiscAccountDisabled.TYPE);
-        Map<String, String> originalConfig = new HashMap<>(mapper.getConfig());
+        // a workflow trigger mapper next to the initial mapper of the event, the workflow is referenced by name
+        IdentityProviderMapperRepresentation mapper = new IdentityProviderMapperRepresentation();
+        mapper.setName("account-disabled-workflow");
+        mapper.setIdentityProviderAlias(SSF_RECEIVER_ALIAS);
+        mapper.setIdentityProviderMapper(SsfWorkflowTriggerMapper.PROVIDER_ID);
+        mapper.setConfig(new HashMap<>(Map.of(
+                SsfEventMapper.EVENT_TYPE, "RiscAccountDisabled",
+                SsfWorkflowTriggerMapper.WORKFLOW, workflowName)));
+        String mapperId;
+        try (Response response = appRealm.admin().identityProviders().get(SSF_RECEIVER_ALIAS).addMapper(mapper)) {
+            Assertions.assertEquals(201, response.getStatus());
+            mapperId = ApiUtil.getCreatedId(response);
+        }
         try {
-            // the workflow is referenced by name
-            mapper.getConfig().put(SsfEventMapper.ACTION, TriggerWorkflowSsfEventAction.ID);
-            mapper.getConfig().put(SsfEventMapper.ACTION_PARAM, workflowName);
-            updateEventMapper(mapper);
-
             loginViaBroker(USER_WORKFLOW);
             Assertions.assertTrue(userByUsername(appRealm, USER_WORKFLOW).toRepresentation().isEnabled());
 
@@ -392,8 +409,7 @@ public class SsfBrokeredSessionRevocationTests {
                     .untilAsserted(() -> Assertions.assertFalse(
                             userByUsername(appRealm, USER_WORKFLOW).toRepresentation().isEnabled()));
         } finally {
-            mapper.setConfig(originalConfig);
-            updateEventMapper(mapper);
+            appRealm.admin().identityProviders().get(SSF_RECEIVER_ALIAS).delete(mapperId);
             appRealm.admin().workflows().workflow(workflowId).delete().close();
         }
     }
@@ -419,25 +435,23 @@ public class SsfBrokeredSessionRevocationTests {
     }
 
     @Test
-    public void testIgnoredEventIsRecordedWhenMapperRecordsEvents() {
+    public void testEventWithoutEffectIsRecordedWhenMapperRecordsEvents() {
 
-        IdentityProviderMapperRepresentation mapper = eventMapper(RiscAccountDisabled.TYPE);
+        IdentityProviderMapperRepresentation mapper = eventMapper(RiscAccountEnabled.TYPE);
         Map<String, String> originalConfig = new HashMap<>(mapper.getConfig());
         try {
-            mapper.getConfig().put(SsfEventMapper.ACTION, IgnoreSsfEventAction.ID);
             mapper.getConfig().put(SsfEventMapper.RECORD_EVENT, "true");
             updateEventMapper(mapper);
 
             loginViaBroker(USER_IGNORED);
             String appUserId = userByUsername(appRealm, USER_IGNORED).toRepresentation().getId();
 
-            UserResource user = idpUser(USER_IGNORED);
-            UserRepresentation representation = user.toRepresentation();
-            representation.setEnabled(false);
-            user.update(representation);
+            // the user was never disabled by the receiver, so the account-enabled event changes nothing
+            setIdpUserEnabled(USER_IGNORED, false);
+            setIdpUserEnabled(USER_IGNORED, true);
 
             List<String> recordedType = List.of(SsfReceiverEventTypes.SSF_EVENT_RECEIVED.name());
-            Awaitility.await("ignored account-disabled event of '" + USER_IGNORED + "' to be recorded in the app realm")
+            Awaitility.await("account-enabled event of '" + USER_IGNORED + "' to be recorded in the app realm")
                     .atMost(REVOCATION_TIMEOUT)
                     .pollInterval(Duration.ofMillis(250))
                     .untilAsserted(() -> {
@@ -445,15 +459,16 @@ public class SsfBrokeredSessionRevocationTests {
                                 recordedType, null, appUserId, null, null, null, null, null);
                         Assertions.assertEquals(1, events.size());
                         Map<String, String> details = events.get(0).getDetails();
-                        Assertions.assertEquals(RiscAccountDisabled.TYPE, details.get("ssf_set_event_type"));
-                        Assertions.assertEquals("RiscAccountDisabled", details.get("ssf_set_event_alias"));
-                        Assertions.assertEquals(IgnoreSsfEventAction.ID, details.get("ssf_actions"));
+                        Assertions.assertEquals(RiscAccountEnabled.TYPE, details.get("ssf_set_event_type"));
+                        Assertions.assertEquals("RiscAccountEnabled", details.get("ssf_set_event_alias"));
+                        Assertions.assertEquals(EnableUserSsfEventAction.ID, details.get("ssf_actions"));
                         Assertions.assertEquals(SSF_RECEIVER_ALIAS, details.get("ssf_receiver_alias"));
                         Assertions.assertEquals(mapper.getName(), details.get("ssf_event_mappers"));
                     });
 
-            // the event was only recorded, the session is untouched
-            Assertions.assertEquals(1, appSessionCount(USER_IGNORED));
+            // the event was only recorded
+            Assertions.assertTrue(appRealm.admin().getEvents(List.of(EventType.USER_ENABLED.name()), null,
+                    appUserId, null, null, null, null, null).isEmpty());
         } finally {
             mapper.setConfig(originalConfig);
             updateEventMapper(mapper);
@@ -490,7 +505,7 @@ public class SsfBrokeredSessionRevocationTests {
             Assertions.assertEquals(1, events.size());
             Map<String, String> details = events.get(0).getDetails();
             Assertions.assertEquals(endSessions.getName() + ",account-disabled-audit", details.get("ssf_event_mappers"));
-            Assertions.assertEquals(EndSessionsSsfEventAction.ID + "," + IgnoreSsfEventAction.ID, details.get("ssf_actions"));
+            Assertions.assertEquals(EndLinkedIdpSessionsSsfEventAction.ID + "," + IgnoreSsfEventAction.ID, details.get("ssf_actions"));
         } finally {
             addedMapperIds.forEach(mapperId -> appRealm.admin().identityProviders().get(SSF_RECEIVER_ALIAS).delete(mapperId));
             endSessions.setConfig(originalConfig);
@@ -499,16 +514,15 @@ public class SsfBrokeredSessionRevocationTests {
     }
 
     @Test
-    public void testEnableUserActionOnlyEnablesUsersDisabledByReceiver() {
+    public void testAccountEnabledMapperOnlyEnablesUsersDisabledByReceiver() {
 
         IdentityProviderMapperRepresentation disableMapper = eventMapper(RiscAccountDisabled.TYPE);
         IdentityProviderMapperRepresentation enableMapper = eventMapper(RiscAccountEnabled.TYPE);
         Map<String, String> disableConfig = new HashMap<>(disableMapper.getConfig());
         Map<String, String> enableConfig = new HashMap<>(enableMapper.getConfig());
         try {
-            disableMapper.getConfig().put(SsfEventMapper.ACTION, DisableUserSsfEventAction.ID);
+            disableMapper.getConfig().put(SsfEventMapper.ACTION, SsfAccountDisabledMapper.ACTION_DISABLE_USER);
             updateEventMapper(disableMapper);
-            enableMapper.getConfig().put(SsfEventMapper.ACTION, EnableUserSsfEventAction.ID);
             enableMapper.getConfig().put(SsfEventMapper.RECORD_EVENT, "true");
             updateEventMapper(enableMapper);
 
@@ -558,7 +572,7 @@ public class SsfBrokeredSessionRevocationTests {
         IdentityProviderMapperRepresentation mapper = eventMapper(CaepSessionRevoked.TYPE);
         Map<String, String> originalConfig = new HashMap<>(mapper.getConfig());
         try {
-            mapper.getConfig().put(SsfEventMapper.ACTION, EndLinkedIdpSessionsSsfEventAction.ID);
+            mapper.getConfig().put(SsfSessionOptions.SESSION_SCOPE, SsfSessionOptions.SCOPE_LINKED_IDP);
             updateEventMapper(mapper);
 
             // two sign-ins from different browsers: two sessions at the IdP, each with a session in the app realm
@@ -591,12 +605,12 @@ public class SsfBrokeredSessionRevocationTests {
     }
 
     @Test
-    public void testEndOfflineSessionsActionRemovesOfflineSessions() {
+    public void testIncludeOfflineSessionsRemovesOfflineSessions() {
 
         IdentityProviderMapperRepresentation mapper = eventMapper(CaepCredentialChange.TYPE);
         Map<String, String> originalConfig = new HashMap<>(mapper.getConfig());
         try {
-            mapper.getConfig().put(SsfEventMapper.ACTION, EndOfflineSessionsSsfEventAction.ID);
+            mapper.getConfig().put(SsfSessionOptions.INCLUDE_OFFLINE_SESSIONS, "true");
             updateEventMapper(mapper);
 
             loginViaBroker(USER_OFFLINE);
@@ -612,7 +626,6 @@ public class SsfBrokeredSessionRevocationTests {
             Assertions.assertNotNull(oauth.passwordGrantRequest(USER_OFFLINE, "local-" + USER_PASSWORD).send().getRefreshToken());
             String clientUuid = appRealm.admin().clients().findByClientId(oauth.getClientId()).get(0).getId();
             Assertions.assertEquals(1, appUser.getOfflineSessions(clientUuid).size());
-            int onlineSessions = appSessionCount(USER_OFFLINE);
 
             resetIdpPassword(USER_OFFLINE, "changed-" + USER_PASSWORD);
 
@@ -620,9 +633,6 @@ public class SsfBrokeredSessionRevocationTests {
                     .atMost(REVOCATION_TIMEOUT)
                     .pollInterval(Duration.ofMillis(250))
                     .untilAsserted(() -> Assertions.assertTrue(appUser.getOfflineSessions(clientUuid).isEmpty()));
-
-            // online sessions are left to the other session actions
-            Assertions.assertEquals(onlineSessions, appSessionCount(USER_OFFLINE));
         } finally {
             oauth.scope(null);
             mapper.setConfig(originalConfig);
@@ -645,7 +655,7 @@ public class SsfBrokeredSessionRevocationTests {
         IdentityProviderMapperRepresentation mapper = new IdentityProviderMapperRepresentation();
         mapper.setName("unsupported");
         mapper.setIdentityProviderAlias(SSF_RECEIVER_ALIAS);
-        mapper.setIdentityProviderMapper(SsfEventMapper.PROVIDER_ID);
+        mapper.setIdentityProviderMapper(SsfCustomEventMapper.PROVIDER_ID);
         mapper.setConfig(new HashMap<>(Map.of(
                 SsfEventMapper.EVENT_TYPE, unsupportedEventType,
                 SsfEventMapper.ACTION, IgnoreSsfEventAction.ID)));
@@ -746,7 +756,13 @@ public class SsfBrokeredSessionRevocationTests {
         setClientAttribute(receiverClient, ClientStreamStore.SSF_STREAM_USER_SUBJECT_FORMAT_KEY, "email");
 
         var receiverResource = appRealm.admin().identityProviders().get(SSF_RECEIVER_ALIAS);
+        IdentityProviderMapperRepresentation mapper = eventMapper(CaepCredentialChange.TYPE);
+        Map<String, String> originalConfig = new HashMap<>(mapper.getConfig());
         try {
+            // end all sessions of the user the event resolves to, so that only the resolution decides
+            mapper.getConfig().put(SsfSessionOptions.SESSION_SCOPE, SsfSessionOptions.SCOPE_ALL);
+            updateEventMapper(mapper);
+
             Assertions.assertNotNull(oauth.passwordGrantRequest(localUsername, USER_PASSWORD).send().getAccessToken(),
                     "the local user should be able to sign in to the app realm");
             Assertions.assertEquals(1, appSessionCount(localUsername));
@@ -767,6 +783,8 @@ public class SsfBrokeredSessionRevocationTests {
             resetIdpPassword(USER_NOT_BROKERED, "second-" + USER_PASSWORD);
             awaitNoAppSessions(localUsername);
         } finally {
+            mapper.setConfig(originalConfig);
+            updateEventMapper(mapper);
             IdentityProviderRepresentation receiver = receiverResource.toRepresentation();
             receiver.getConfig().remove(SsfReceiverRegistrationProviderConfig.RESTRICT_TO_LINKED_IDENTITY_PROVIDER);
             receiverResource.update(receiver);
@@ -781,7 +799,7 @@ public class SsfBrokeredSessionRevocationTests {
         IdentityProviderMapperRepresentation mapper = eventMapper(CaepSessionRevoked.TYPE);
         Map<String, String> originalConfig = new HashMap<>(mapper.getConfig());
         try {
-            mapper.getConfig().put(SsfEventMapper.ACTION, EndLinkedIdpSessionsSsfEventAction.ID);
+            mapper.getConfig().put(SsfSessionOptions.SESSION_SCOPE, SsfSessionOptions.SCOPE_LINKED_IDP);
             updateEventMapper(mapper);
 
             // first session: through the linked identity provider
@@ -872,7 +890,7 @@ public class SsfBrokeredSessionRevocationTests {
         IdentityProviderMapperRepresentation mapper = eventMapper(RiscAccountPurged.TYPE);
         Map<String, String> originalConfig = new HashMap<>(mapper.getConfig());
         try {
-            mapper.getConfig().put(SsfEventMapper.ACTION, PurgeLinkedUserSsfEventAction.ID);
+            mapper.getConfig().put(SsfEventMapper.ACTION, SsfAccountPurgedMapper.ACTION_DELETE_LINKED_USER);
             mapper.getConfig().put(SsfEventMapper.RECORD_EVENT, "true");
             updateEventMapper(mapper);
 
@@ -908,7 +926,7 @@ public class SsfBrokeredSessionRevocationTests {
         IdentityProviderMapperRepresentation mapper = eventMapper(RiscAccountPurged.TYPE);
         Map<String, String> originalConfig = new HashMap<>(mapper.getConfig());
         try {
-            mapper.getConfig().put(SsfEventMapper.ACTION, UnlinkUserSsfEventAction.ID);
+            mapper.getConfig().put(SsfEventMapper.ACTION, SsfAccountPurgedMapper.ACTION_UNLINK_USER);
             updateEventMapper(mapper);
 
             loginViaBroker(USER_UNLINKED);
@@ -927,9 +945,9 @@ public class SsfBrokeredSessionRevocationTests {
             assertUserChangeRecorded(EventType.REMOVE_FEDERATED_IDENTITY,
                     appUser.toRepresentation().getId(), mapper, OIDC_IDP_ALIAS);
 
-            // the user itself and its session are kept
+            // the user itself is kept, the session established through the identity provider is ended
             Assertions.assertEquals(1, appRealm.admin().users().searchByUsername(USER_UNLINKED, true).size());
-            Assertions.assertEquals(1, appSessionCount(USER_UNLINKED));
+            awaitNoAppSessions(USER_UNLINKED);
         } finally {
             mapper.setConfig(originalConfig);
             updateEventMapper(mapper);
@@ -967,7 +985,7 @@ public class SsfBrokeredSessionRevocationTests {
         IdentityProviderMapperRepresentation mapper = eventMapper(RiscAccountPurged.TYPE);
         Map<String, String> originalConfig = new HashMap<>(mapper.getConfig());
         try {
-            mapper.getConfig().put(SsfEventMapper.ACTION, PurgeLinkedUserSsfEventAction.ID);
+            mapper.getConfig().put(SsfEventMapper.ACTION, SsfAccountPurgedMapper.ACTION_DELETE_LINKED_USER);
             mapper.getConfig().put(SsfEventMapper.RECORD_EVENT, "true");
             updateEventMapper(mapper);
 
@@ -1049,10 +1067,10 @@ public class SsfBrokeredSessionRevocationTests {
     }
 
     protected IdentityProviderMapperRepresentation eventMapper(String eventType) {
-        // the initial mappers refer to their event by alias
-        String alias = EVENT_ALIASES.getOrDefault(eventType, eventType);
+        // the initial mapper of an event is of the mapper type of that event
+        String mapperType = TYPED_EVENT_MAPPERS.get(eventType);
         return appRealm.admin().identityProviders().get(SSF_RECEIVER_ALIAS).getMappers().stream()
-                .filter(mapper -> alias.equals(mapper.getConfig().get(SsfEventMapper.EVENT_TYPE)))
+                .filter(mapper -> mapperType.equals(mapper.getIdentityProviderMapper()))
                 .findFirst()
                 .orElseThrow(() -> new AssertionError("expected an SSF event mapper for " + eventType));
     }
@@ -1061,7 +1079,7 @@ public class SsfBrokeredSessionRevocationTests {
         IdentityProviderMapperRepresentation mapper = new IdentityProviderMapperRepresentation();
         mapper.setName(name);
         mapper.setIdentityProviderAlias(SSF_RECEIVER_ALIAS);
-        mapper.setIdentityProviderMapper(SsfEventMapper.PROVIDER_ID);
+        mapper.setIdentityProviderMapper(SsfCustomEventMapper.PROVIDER_ID);
         mapper.setConfig(new HashMap<>(Map.of(
                 SsfEventMapper.EVENT_TYPE, eventType,
                 SsfEventMapper.ACTION, IgnoreSsfEventAction.ID,

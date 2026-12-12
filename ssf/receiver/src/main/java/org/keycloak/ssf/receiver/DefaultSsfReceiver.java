@@ -20,8 +20,10 @@ import org.keycloak.ssf.Ssf;
 import org.keycloak.ssf.SsfException;
 import org.keycloak.ssf.event.SsfEventRegistry;
 import org.keycloak.ssf.metadata.TransmitterMetadata;
+import org.keycloak.ssf.receiver.event.mapper.SsfEventActionContext;
 import org.keycloak.ssf.receiver.event.mapper.SsfEventMapper;
 import org.keycloak.ssf.receiver.event.mapper.SsfEventMappers;
+import org.keycloak.ssf.receiver.event.processor.SsfEventContext;
 import org.keycloak.ssf.receiver.registration.SsfReceiverRegistrationProviderConfig;
 import org.keycloak.ssf.receiver.transmitter.SsfStreamManagementClient;
 import org.keycloak.ssf.receiver.transmitter.SsfStreamManagementException;
@@ -279,6 +281,11 @@ public class DefaultSsfReceiver implements SsfReceiver {
         status.setLinkedIdentityProviderAlias(linkedAlias);
         status.setLinkedIdentityProviderMissing(linkedAlias != null && session.identityProviders().getByAlias(linkedAlias) == null);
 
+        // lets the mappers evaluate their configuration against this receiver, without an event
+        SsfEventContext configurationContext = new SsfEventContext();
+        configurationContext.setSession(session);
+        configurationContext.setReceiver(this);
+
         Set<String> handled = new LinkedHashSet<>();
         // in execution order, which is also the order of the mappers in the returned status
         SsfEventMappers.getInExecutionOrder(session, receiverProviderConfig.getAlias()).forEach(mapper -> {
@@ -309,11 +316,16 @@ public class DefaultSsfReceiver implements SsfReceiver {
                 }
 
                 mapperStatus.getEventTypes().put(eventType, eventState);
+                String eventAlias = registry != null ? registry.resolveAliasForEventType(eventType) : null;
+                mapperStatus.getEventAliases().add(eventAlias != null ? eventAlias : eventType);
                 if (eventState.compareTo(mapperState) > 0) {
                     mapperState = eventState;
                 }
             }
             mapperStatus.setState(mapperState);
+            // what the mapper does as configured, e.g. for the mapper list of the admin console
+            eventMapper.getActions(mapper, new SsfEventActionContext(configurationContext, null, null, mapper))
+                    .forEach(action -> mapperStatus.getActions().add(action.getId()));
             status.getMappers().put(mapper.getId(), mapperStatus);
         });
 

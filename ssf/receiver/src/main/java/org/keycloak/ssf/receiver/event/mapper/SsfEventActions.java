@@ -5,7 +5,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * The {@link SsfEventAction actions} that can be selected in an {@link SsfEventMapper}.
+ * The {@link SsfEventAction actions} that can be selected in an {@link SsfCustomEventMapper}.
  */
 public final class SsfEventActions {
 

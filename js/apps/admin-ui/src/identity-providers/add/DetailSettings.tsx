@@ -672,8 +672,13 @@ export default function DetailSettings() {
         name: loaderMapper.name!,
         type: mapperType?.name!,
         mapperId: loaderMapper.id!,
-        ssfEventType: loaderMapper.config?.["ssf.eventType"],
-        ssfAction: loaderMapper.config?.["ssf.action"],
+        // mapper types for a fixed event have no event type setting, the
+        // sync status names the event they handle
+        ssfEventType:
+          loaderMapper.config?.["ssf.eventType"] ??
+          ssfSyncStatus?.mappers?.[loaderMapper.id!]?.eventAliases?.join(", "),
+        ssfAction:
+          ssfSyncStatus?.mappers?.[loaderMapper.id!]?.actions?.join(", "),
         ssfPriority: ssfSyncStatus?.mappers?.[loaderMapper.id!]?.priority,
         ssfState: ssfSyncStatus?.mappers?.[loaderMapper.id!]?.state,
         ssfEventTypeUris: ssfEventTypeUris(
@@ -1086,11 +1091,15 @@ export default function DetailSettings() {
                     <MapperLink {...row} provider={provider} />
                   ),
                 },
-                // An SSF receiver only has SSF event mappers, so category and
-                // type would be the same on every row: show what the mapper
-                // does instead.
+                // An SSF receiver only has SSF event mappers, so the category
+                // would be the same on every row: show what the mapper does
+                // instead.
                 ...(isSsfReceiver
                   ? [
+                      {
+                        name: "type",
+                        displayKey: "type",
+                      },
                       {
                         name: "ssfEventType",
                         displayKey: "ssfMapperEventType",

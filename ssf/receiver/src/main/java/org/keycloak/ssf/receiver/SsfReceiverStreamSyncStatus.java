@@ -1,7 +1,9 @@
 package org.keycloak.ssf.receiver;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -44,6 +46,33 @@ public class SsfReceiverStreamSyncStatus {
         private State state;
 
         private Map<String, State> eventTypes = new LinkedHashMap<>();
+
+        private List<String> eventAliases = new ArrayList<>();
+
+        private List<String> actions = new ArrayList<>();
+
+        /**
+         * The handled event types in the order of {@link #getEventTypes()}, as alias where the event
+         * type has one (e.g. {@code CaepSessionRevoked}) and as full event type URI otherwise.
+         */
+        public List<String> getEventAliases() {
+            return eventAliases;
+        }
+
+        public void setEventAliases(List<String> eventAliases) {
+            this.eventAliases = eventAliases;
+        }
+
+        /**
+         * The ids of the actions the mapper executes for an event it handles, in execution order.
+         */
+        public List<String> getActions() {
+            return actions;
+        }
+
+        public void setActions(List<String> actions) {
+            this.actions = actions;
+        }
 
         public String getName() {
             return name;

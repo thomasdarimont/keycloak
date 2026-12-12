@@ -1,6 +1,8 @@
 package org.keycloak.ssf.receiver.event.mapper;
 
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
 
 import org.keycloak.events.Details;
 import org.keycloak.events.EventBuilder;
@@ -49,6 +51,8 @@ public class SsfEventActionContext {
 
     private final IdentityProviderMapperModel mapper;
 
+    private final List<String> executedActionIds = new ArrayList<>();
+
     private boolean userResolved;
 
     private UserModel resolvedUser;
@@ -58,6 +62,17 @@ public class SsfEventActionContext {
         this.event = event;
         this.subjectId = subjectId;
         this.mapper = mapper;
+    }
+
+    /**
+     * The ids of the actions that were executed with this context so far, in execution order.
+     */
+    public List<String> getExecutedActionIds() {
+        return List.copyOf(executedActionIds);
+    }
+
+    public void addExecutedAction(SsfEventAction action) {
+        executedActionIds.add(action.getId());
     }
 
     public SsfEventContext getEventContext() {
@@ -100,12 +115,12 @@ public class SsfEventActionContext {
     }
 
     /**
-     * The optional {@link SsfEventMapper#ACTION_PARAM parameter} of the action, e.g. the workflow to trigger.
+     * The optional {@link SsfCustomEventMapper#ACTION_PARAM parameter} of the action, e.g. the workflow to trigger.
      *
      * @return the trimmed parameter or {@code null} if none is configured
      */
     public String getActionParam() {
-        String actionParam = mapper.getConfig().get(SsfEventMapper.ACTION_PARAM);
+        String actionParam = mapper.getConfig().get(SsfCustomEventMapper.ACTION_PARAM);
         if (actionParam == null || actionParam.isBlank()) {
             return null;
         }

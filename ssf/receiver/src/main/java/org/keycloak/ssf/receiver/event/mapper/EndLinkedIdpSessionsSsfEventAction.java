@@ -20,8 +20,6 @@ public class EndLinkedIdpSessionsSsfEventAction extends EndSessionsSsfEventActio
 
     public static final String ID = "end-linked-idp-sessions";
 
-    protected static final String ALL_SESSIONS = "ALL";
-
     @Override
     public String getId() {
         return ID;
@@ -64,9 +62,8 @@ public class EndLinkedIdpSessionsSsfEventAction extends EndSessionsSsfEventActio
      */
     protected String getSpecificTransmitterSessionId(SsfEventActionContext context) {
         String sessionId = context.getSubjectSessionId();
-        // The Keycloak transmitter names the session "ALL" when all sessions of a user were ended.
-        // How to treat that is not settled, so it is handled as before: as no specific session.
-        if (ALL_SESSIONS.equals(sessionId)) {
+        // transmitters may name a marker instead of a session when all sessions of a user were ended
+        if (SsfSessionOptions.getAllSessionsMarker(context.getMapper()).equals(sessionId)) {
             return null;
         }
         return sessionId;

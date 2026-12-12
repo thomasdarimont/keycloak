@@ -9,7 +9,7 @@ import org.jboss.logging.Logger;
 
 /**
  * Activates a workflow for the user identified by the subject of the event. The workflow is
- * referenced via the {@link SsfEventMapper#ACTION_PARAM action parameter} of the mapper, either
+ * referenced via the {@link SsfCustomEventMapper#ACTION_PARAM action parameter} of the mapper, either
  * by its id or by its name.
  *
  * <p>The workflow is activated ad-hoc for the user, its own activation conditions still apply.
@@ -32,9 +32,13 @@ public class TriggerWorkflowSsfEventAction implements SsfEventAction {
         String receiverAlias = context.getMapper().getIdentityProviderAlias();
         String mapperName = context.getMapper().getName();
 
-        String workflowRef = context.getActionParam();
+        // the workflow trigger mapper names the workflow in its own option, the custom event mapper in the action parameter
+        String workflowRef = context.getMapper().getConfig().get(SsfWorkflowTriggerMapper.WORKFLOW);
+        if (workflowRef == null || workflowRef.isBlank()) {
+            workflowRef = context.getActionParam();
+        }
         if (workflowRef == null) {
-            LOG.warnf("SSF event mapper triggers a workflow but names none in the action parameter, skipping. receiver=%s mapper=%s",
+            LOG.warnf("SSF event mapper triggers a workflow but names none, skipping. receiver=%s mapper=%s",
                     receiverAlias, mapperName);
             return;
         }

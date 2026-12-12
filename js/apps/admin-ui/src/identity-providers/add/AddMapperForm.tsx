@@ -21,6 +21,11 @@ type AddMapperFormProps = {
     mapperType: IdentityProviderMapperTypeRepresentation,
   ) => void;
   form: UseFormReturn<IdPMapperRepresentationWithAttributes>;
+  /**
+   * Whether the mappers of the identity provider run during a broker login
+   * and therefore have a sync mode. Defaults to true.
+   */
+  supportsSyncMode?: boolean;
 };
 
 export const AddMapperForm = ({
@@ -29,6 +34,7 @@ export const AddMapperForm = ({
   form,
   id,
   updateMapperType,
+  supportsSyncMode = true,
 }: AddMapperFormProps) => {
   const { t } = useTranslation();
 
@@ -37,9 +43,6 @@ export const AddMapperForm = ({
   const [mapperTypeOpen, setMapperTypeOpen] = useState(false);
 
   const syncModes = ["inherit", "import", "legacy", "force"];
-
-  // sync modes are a broker login concept and do not apply to SSF events
-  const isSsfEventMapper = mapperType.id === "ssf-event-mapper";
 
   return (
     <>
@@ -53,7 +56,7 @@ export const AddMapperForm = ({
           }}
         />
       )}
-      {!isSsfEventMapper && (
+      {supportsSyncMode && (
         <SelectControl
           name="config.syncMode"
           label={t("syncModeOverride")}

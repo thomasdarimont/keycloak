@@ -1,7 +1,11 @@
 package org.keycloak.ssf.receiver;
 
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.keycloak.Config;
 import org.keycloak.common.Profile;
@@ -12,13 +16,15 @@ import org.keycloak.models.KeycloakSessionFactory;
 import org.keycloak.models.RealmModel;
 import org.keycloak.provider.EnvironmentDependentProviderFactory;
 import org.keycloak.ssf.event.SsfEventRegistry;
-import org.keycloak.ssf.event.caep.CaepCredentialChange;
-import org.keycloak.ssf.event.caep.CaepSessionRevoked;
-import org.keycloak.ssf.event.risc.RiscAccountDisabled;
-import org.keycloak.ssf.event.risc.RiscAccountPurged;
-import org.keycloak.ssf.receiver.event.mapper.EndSessionsSsfEventAction;
+import org.keycloak.ssf.receiver.event.mapper.AbstractSingleEventSsfEventMapper;
 import org.keycloak.ssf.receiver.event.mapper.IgnoreSsfEventAction;
+import org.keycloak.ssf.receiver.event.mapper.SsfAccountDisabledMapper;
+import org.keycloak.ssf.receiver.event.mapper.SsfAccountEnabledMapper;
+import org.keycloak.ssf.receiver.event.mapper.SsfAccountPurgedMapper;
+import org.keycloak.ssf.receiver.event.mapper.SsfCredentialChangeMapper;
+import org.keycloak.ssf.receiver.event.mapper.SsfCustomEventMapper;
 import org.keycloak.ssf.receiver.event.mapper.SsfEventMapper;
+import org.keycloak.ssf.receiver.event.mapper.SsfSessionRevokedMapper;
 import org.keycloak.ssf.receiver.registration.SsfReceiverRegistrationProviderConfig;
 import org.keycloak.ssf.receiver.registration.SsfReceiverRegistrationProviderFactory;
 
@@ -77,13 +83,14 @@ public class DefaultSsfReceiverProviderFactory implements SsfReceiverProviderFac
         KeycloakSession session = createdEvent.getKeycloakSession();
         String receiverAlias = createdIdp.getAlias();
 
+        boolean linkedToIdentityProvider = new SsfReceiverRegistrationProviderConfig(createdIdp).getLinkedIdentityProviderAlias() != null;
         SsfEventRegistry registry = SsfEventRegistry.of(session);
         Set<String> mapperNames = new HashSet<>();
         for (String aliasOrEventType : initialEventTypes) {
             String resolved = registry != null ? registry.resolveEventTypeForAlias(aliasOrEventType) : null;
             String eventType = resolved != null ? resolved : aliasOrEventType;
             session.identityProviders().createMapper(
-                    initialEventMapper(receiverAlias, uniqueMapperName(eventType, mapperNames), eventType, registry));
+                    initialEventMapper(receiverAlias, uniqueMapperName(eventType, mapperNames), eventType, registry, linkedToIdentityProvider));
         }
         LOG.debugf("Created initial SSF event mappers. realm=%s receiver=%s eventTypes=%s",
                 createdEvent.getRealm().getName(), receiverAlias, initialEventTypes);
@@ -93,27 +100,34 @@ public class DefaultSsfReceiverProviderFactory implements SsfReceiverProviderFac
     }
 
     /**
-     * Event types which indicate that sessions established through the transmitter can no longer
-     * be trusted. Their initial mapper ends the sessions of the user.
+     * The mapper types for the events that have one of their own, by event type.
      */
-    protected static final Set<String> SESSION_ENDING_EVENT_TYPES = Set.of(
-            CaepSessionRevoked.TYPE, CaepCredentialChange.TYPE, RiscAccountDisabled.TYPE, RiscAccountPurged.TYPE);
+    protected static final Map<String, AbstractSingleEventSsfEventMapper> TYPED_EVENT_MAPPERS = Stream.of(
+                    new SsfSessionRevokedMapper(), new SsfCredentialChangeMapper(), new SsfAccountDisabledMapper(),
+                    new SsfAccountEnabledMapper(), new SsfAccountPurgedMapper())
+            .collect(Collectors.toMap(AbstractSingleEventSsfEventMapper::getEventType, Function.identity()));
 
     /**
-     * The initial mapper for a selected event type: {@link #SESSION_ENDING_EVENT_TYPES session ending events}
-     * end the sessions of the user. For every other event type there is no generally sensible
-     * reaction, so it is ignored but recorded, which makes the events visible until an action is chosen.
+     * The initial mapper for a selected event type. Events with a mapper type of their own get a
+     * mapper of that type with its defaults, which end the sessions of the user where the event
+     * indicates that they can no longer be trusted: those established through the linked identity
+     * provider if the receiver has one, all sessions of the user otherwise. For every other event type there is no generally
+     * sensible reaction, so it is ignored but recorded, which makes the events visible until an
+     * action is chosen.
      */
-    protected IdentityProviderMapperModel initialEventMapper(String receiverAlias, String mapperName, String eventType, SsfEventRegistry registry) {
+    protected IdentityProviderMapperModel initialEventMapper(String receiverAlias, String mapperName, String eventType,
+                                                             SsfEventRegistry registry, boolean linkedToIdentityProvider) {
+
+        AbstractSingleEventSsfEventMapper typedMapper = TYPED_EVENT_MAPPERS.get(eventType);
+        if (typedMapper != null) {
+            return typedMapper.createModel(receiverAlias, mapperName, linkedToIdentityProvider);
+        }
 
         // the mapper refers to the event by its alias where there is one, which is easier to read than the URI
         String alias = registry != null ? registry.resolveAliasForEventType(eventType) : null;
         String configuredEventType = alias != null ? alias : eventType;
 
-        if (SESSION_ENDING_EVENT_TYPES.contains(eventType)) {
-            return SsfEventMapper.createModel(receiverAlias, mapperName, configuredEventType, EndSessionsSsfEventAction.ID);
-        }
-        IdentityProviderMapperModel mapper = SsfEventMapper.createModel(receiverAlias, mapperName, configuredEventType, IgnoreSsfEventAction.ID);
+        IdentityProviderMapperModel mapper = SsfCustomEventMapper.createModel(receiverAlias, mapperName, configuredEventType, IgnoreSsfEventAction.ID);
         mapper.getConfig().put(SsfEventMapper.RECORD_EVENT, "true");
         return mapper;
     }

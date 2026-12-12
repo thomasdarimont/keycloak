@@ -59,8 +59,8 @@ public class DefaultSsfReceiverEventListener implements SsfReceiverEventListener
                 continue;
             }
             matches++;
-            SsfEventActionContext actionContext = executeAction(eventContext, event, subjectId, mapper, eventMapper);
-            if (actionContext != null && eventMapper.isRecordEvent(mapper)) {
+            SsfEventActionContext actionContext = executeActions(eventContext, event, subjectId, mapper, eventMapper);
+            if (eventMapper.isRecordEvent(mapper)) {
                 recorded.add(actionContext);
             }
         }
@@ -80,28 +80,25 @@ public class DefaultSsfReceiverEventListener implements SsfReceiverEventListener
     }
 
     /**
-     * Executes the action of the given mapper.
+     * Executes the actions of the given mapper.
      *
-     * @return the context the action was executed with, or {@code null} if the mapper refers to an unknown action
+     * @return the context the actions were executed with
      */
-    protected SsfEventActionContext executeAction(SsfEventContext eventContext, SsfEvent event, SubjectId subjectId,
-                                                  IdentityProviderMapperModel mapper, SsfEventMapper eventMapper) {
+    protected SsfEventActionContext executeActions(SsfEventContext eventContext, SsfEvent event, SubjectId subjectId,
+                                                   IdentityProviderMapperModel mapper, SsfEventMapper eventMapper) {
 
-        SsfEventAction action = eventMapper.getAction(mapper);
-        if (action == null) {
-            LOG.warnf("SSF event mapper refers to an unknown action, skipping. receiver=%s mapper=%s action=%s",
-                    mapper.getIdentityProviderAlias(), mapper.getName(), mapper.getConfig().get(SsfEventMapper.ACTION));
-            return null;
-        }
-
-        LOG.debugf("Executing SSF event action. receiver=%s mapper=%s action=%s eventType=%s",
-                mapper.getIdentityProviderAlias(), mapper.getName(), action.getId(), event.getEventType());
         SsfEventActionContext actionContext = new SsfEventActionContext(eventContext, event, subjectId, mapper);
         if (eventMapper.isRecordEvent(mapper)) {
-            // resolve before the action runs, which may delete the user
+            // resolve before the actions run, which may delete the user
             actionContext.resolveUser();
         }
-        action.execute(actionContext);
+
+        for (SsfEventAction action : eventMapper.getActions(mapper, actionContext)) {
+            LOG.debugf("Executing SSF event action. receiver=%s mapper=%s action=%s eventType=%s",
+                    mapper.getIdentityProviderAlias(), mapper.getName(), action.getId(), event.getEventType());
+            action.execute(actionContext);
+            actionContext.addExecutedAction(action);
+        }
         return actionContext;
     }
 
@@ -118,7 +115,7 @@ public class DefaultSsfReceiverEventListener implements SsfReceiverEventListener
                 .map(context -> context.getMapper().getName())
                 .collect(Collectors.joining(","));
         String actionIds = actionContexts.stream()
-                .map(context -> context.getMapper().getConfig().get(SsfEventMapper.ACTION))
+                .flatMap(context -> context.getExecutedActionIds().stream())
                 .collect(Collectors.joining(","));
 
         EventBuilder eventBuilder = first.newEvent(SsfReceiverEventTypes.SSF_EVENT_RECEIVED)
