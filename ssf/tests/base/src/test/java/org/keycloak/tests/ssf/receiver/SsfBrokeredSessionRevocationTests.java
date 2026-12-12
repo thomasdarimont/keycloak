@@ -17,6 +17,8 @@ import org.keycloak.admin.client.resource.ClientResource;
 import org.keycloak.admin.client.resource.UserResource;
 import org.keycloak.broker.oidc.OIDCIdentityProviderFactory;
 import org.keycloak.common.Profile;
+import org.keycloak.events.Details;
+import org.keycloak.events.EventType;
 import org.keycloak.http.simple.SimpleHttp;
 import org.keycloak.http.simple.SimpleHttpResponse;
 import org.keycloak.models.IdentityProviderModel;
@@ -39,6 +41,7 @@ import org.keycloak.ssf.event.risc.RiscAccountEnabled;
 import org.keycloak.ssf.event.risc.RiscAccountPurged;
 import org.keycloak.ssf.receiver.event.SsfReceiverEventTypes;
 import org.keycloak.ssf.receiver.event.mapper.DisableUserSsfEventAction;
+import org.keycloak.ssf.receiver.event.mapper.EnableUserSsfEventAction;
 import org.keycloak.ssf.receiver.event.mapper.EndLinkedIdpSessionsSsfEventAction;
 import org.keycloak.ssf.receiver.event.mapper.EndSessionsSsfEventAction;
 import org.keycloak.ssf.receiver.event.mapper.IgnoreSsfEventAction;
@@ -134,6 +137,8 @@ public class SsfBrokeredSessionRevocationTests {
     static final String USER_UNLINKED = "leo";
     static final String USER_NOT_BROKERED_PURGED = "mona";
     static final String USER_RECORDED_ONCE = "nina";
+    static final String USER_REENABLED = "olga";
+    static final String USER_DISABLED_BY_ADMIN = "paul";
     static final String USER_PASSWORD = "test";
 
     static final Map<String, String> EVENT_ALIASES = Map.of(
@@ -324,6 +329,10 @@ public class SsfBrokeredSessionRevocationTests {
                     .pollInterval(Duration.ofMillis(250))
                     .untilAsserted(() -> Assertions.assertFalse(
                             userByUsername(appRealm, USER_DISABLED_LOCALLY).toRepresentation().isEnabled()));
+
+            // the change is audited
+            assertUserChangeRecorded(EventType.USER_DISABLED,
+                    userByUsername(appRealm, USER_DISABLED_LOCALLY).toRepresentation().getId(), mapper, null);
         } finally {
             mapper.setConfig(originalConfig);
             updateEventMapper(mapper);
@@ -469,6 +478,60 @@ public class SsfBrokeredSessionRevocationTests {
             addedMapperIds.forEach(mapperId -> appRealm.admin().identityProviders().get(SSF_RECEIVER_ALIAS).delete(mapperId));
             endSessions.setConfig(originalConfig);
             updateEventMapper(endSessions);
+        }
+    }
+
+    @Test
+    public void testEnableUserActionOnlyEnablesUsersDisabledByReceiver() {
+
+        IdentityProviderMapperRepresentation disableMapper = eventMapper(RiscAccountDisabled.TYPE);
+        IdentityProviderMapperRepresentation enableMapper = eventMapper(RiscAccountEnabled.TYPE);
+        Map<String, String> disableConfig = new HashMap<>(disableMapper.getConfig());
+        Map<String, String> enableConfig = new HashMap<>(enableMapper.getConfig());
+        try {
+            disableMapper.getConfig().put(SsfEventMapper.ACTION, DisableUserSsfEventAction.ID);
+            updateEventMapper(disableMapper);
+            enableMapper.getConfig().put(SsfEventMapper.ACTION, EnableUserSsfEventAction.ID);
+            enableMapper.getConfig().put(SsfEventMapper.RECORD_EVENT, "true");
+            updateEventMapper(enableMapper);
+
+            // a user disabled by the receiver is enabled again once it is enabled at the IdP
+            loginViaBroker(USER_REENABLED);
+            String reenabledId = userByUsername(appRealm, USER_REENABLED).toRepresentation().getId();
+            setIdpUserEnabled(USER_REENABLED, false);
+            awaitAppUserEnabled(USER_REENABLED, false);
+
+            setIdpUserEnabled(USER_REENABLED, true);
+            awaitAppUserEnabled(USER_REENABLED, true);
+            assertUserChangeRecorded(EventType.USER_ENABLED, reenabledId, enableMapper, null);
+
+            // a user disabled by an admin of the app realm stays disabled
+            cleanup(); // sign out the first user in the browser
+            loginViaBroker(USER_DISABLED_BY_ADMIN);
+            UserResource appUser = userByUsername(appRealm, USER_DISABLED_BY_ADMIN);
+            UserRepresentation appRepresentation = appUser.toRepresentation();
+            appRepresentation.setEnabled(false);
+            appUser.update(appRepresentation);
+
+            setIdpUserEnabled(USER_DISABLED_BY_ADMIN, false);
+            setIdpUserEnabled(USER_DISABLED_BY_ADMIN, true);
+
+            // the account-enabled event was handled by the mapper ...
+            Awaitility.await("account-enabled event of '" + USER_DISABLED_BY_ADMIN + "' to be handled in the app realm")
+                    .atMost(REVOCATION_TIMEOUT)
+                    .pollInterval(Duration.ofMillis(250))
+                    .untilAsserted(() -> Assertions.assertEquals(1, appRealm.admin().getEvents(
+                            List.of(SsfReceiverEventTypes.SSF_EVENT_RECEIVED.name()), null, appRepresentation.getId(),
+                            null, null, null, null, null).size()));
+            // ... without enabling the user
+            Assertions.assertFalse(appUser.toRepresentation().isEnabled());
+            Assertions.assertTrue(appRealm.admin().getEvents(List.of(EventType.USER_ENABLED.name()), null,
+                    appRepresentation.getId(), null, null, null, null, null).isEmpty());
+        } finally {
+            disableMapper.setConfig(disableConfig);
+            updateEventMapper(disableMapper);
+            enableMapper.setConfig(enableConfig);
+            updateEventMapper(enableMapper);
         }
     }
 
@@ -735,6 +798,9 @@ public class SsfBrokeredSessionRevocationTests {
                     List.of(SsfReceiverEventTypes.SSF_EVENT_RECEIVED.name()), null, appUserId, null, null, null, null, null);
             Assertions.assertEquals(1, events.size());
             Assertions.assertEquals(PurgeLinkedUserSsfEventAction.ID, events.get(0).getDetails().get("ssf_actions"));
+
+            // the deletion is audited, independent of the mapper recording events
+            assertUserChangeRecorded(EventType.USER_DELETED, appUserId, mapper, OIDC_IDP_ALIAS);
         } finally {
             mapper.setConfig(originalConfig);
             updateEventMapper(mapper);
@@ -762,6 +828,9 @@ public class SsfBrokeredSessionRevocationTests {
                     .atMost(REVOCATION_TIMEOUT)
                     .pollInterval(Duration.ofMillis(250))
                     .untilAsserted(() -> Assertions.assertTrue(appUser.getFederatedIdentity().isEmpty()));
+
+            assertUserChangeRecorded(EventType.REMOVE_FEDERATED_IDENTITY,
+                    appUser.toRepresentation().getId(), mapper, OIDC_IDP_ALIAS);
 
             // the user itself and its session are kept
             Assertions.assertEquals(1, appRealm.admin().users().searchByUsername(USER_UNLINKED, true).size());
@@ -909,6 +978,38 @@ public class SsfBrokeredSessionRevocationTests {
         }
     }
 
+    /**
+     * Asserts that a change an SSF event action made to a user was recorded once as an event of the given type.
+     */
+    protected void assertUserChangeRecorded(EventType eventType, String appUserId,
+                                            IdentityProviderMapperRepresentation mapper, String identityProvider) {
+        List<EventRepresentation> events = appRealm.admin().getEvents(
+                List.of(eventType.name()), null, appUserId, null, null, null, null, null);
+        Assertions.assertEquals(1, events.size(), "expected one " + eventType.name() + " event");
+        Map<String, String> details = events.get(0).getDetails();
+        // the generic event type says what happened, the reason what caused it
+        Assertions.assertEquals("ssf_event", details.get(Details.REASON));
+        Assertions.assertEquals(mapper.getName(), details.get("ssf_mapper"));
+        Assertions.assertEquals(SSF_RECEIVER_ALIAS, details.get("ssf_receiver_alias"));
+        Assertions.assertNotNull(details.get("ssf_set_jti"));
+        Assertions.assertEquals(identityProvider, details.get(Details.IDENTITY_PROVIDER));
+    }
+
+    protected void setIdpUserEnabled(String username, boolean enabled) {
+        UserResource user = idpUser(username);
+        UserRepresentation representation = user.toRepresentation();
+        representation.setEnabled(enabled);
+        user.update(representation);
+    }
+
+    protected void awaitAppUserEnabled(String username, boolean enabled) {
+        Awaitility.await("brokered user '" + username + "' to be " + (enabled ? "enabled" : "disabled") + " in the app realm by the SSF receiver")
+                .atMost(REVOCATION_TIMEOUT)
+                .pollInterval(Duration.ofMillis(250))
+                .untilAsserted(() -> Assertions.assertEquals(enabled,
+                        userByUsername(appRealm, username).toRepresentation().isEnabled()));
+    }
+
     protected void updateEventMapper(IdentityProviderMapperRepresentation mapper) {
         appRealm.admin().identityProviders().get(SSF_RECEIVER_ALIAS).update(mapper.getId(), mapper);
     }
@@ -1049,7 +1150,9 @@ public class SsfBrokeredSessionRevocationTests {
                     user(USER_PURGED, "Kate", "King"),
                     user(USER_UNLINKED, "Leo", "Lane"),
                     user(USER_NOT_BROKERED_PURGED, "Mona", "Miller"),
-                    user(USER_RECORDED_ONCE, "Nina", "Nolan")
+                    user(USER_RECORDED_ONCE, "Nina", "Nolan"),
+                    user(USER_REENABLED, "Olga", "Owens"),
+                    user(USER_DISABLED_BY_ADMIN, "Paul", "Parker")
             );
 
             realm.clients(

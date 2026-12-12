@@ -15,6 +15,7 @@ public final class SsfEventActions {
         register(new EndSessionsSsfEventAction());
         register(new EndLinkedIdpSessionsSsfEventAction());
         register(new DisableUserSsfEventAction());
+        register(new EnableUserSsfEventAction());
         register(new UnlinkUserSsfEventAction());
         register(new PurgeLinkedUserSsfEventAction());
         register(new TriggerWorkflowSsfEventAction());

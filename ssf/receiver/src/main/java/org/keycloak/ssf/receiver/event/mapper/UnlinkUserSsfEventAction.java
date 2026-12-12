@@ -1,5 +1,7 @@
 package org.keycloak.ssf.receiver.event.mapper;
 
+import org.keycloak.events.Details;
+import org.keycloak.events.EventType;
 import org.keycloak.models.RealmModel;
 import org.keycloak.models.UserModel;
 
@@ -49,6 +51,11 @@ public class UnlinkUserSsfEventAction implements SsfEventAction {
         }
 
         boolean unlinked = context.getSession().users().removeFederatedIdentity(realm, user, linkedAlias);
+        if (unlinked) {
+            context.newUserEvent(EventType.REMOVE_FEDERATED_IDENTITY, user.getId())
+                    .detail(Details.IDENTITY_PROVIDER, linkedAlias)
+                    .success();
+        }
         LOG.debugf("Unlinked user from identity provider. realm=%s userId=%s identityProvider=%s unlinked=%s eventType=%s",
                 realm.getName(), user.getId(), linkedAlias, unlinked, context.getEvent().getEventType());
     }

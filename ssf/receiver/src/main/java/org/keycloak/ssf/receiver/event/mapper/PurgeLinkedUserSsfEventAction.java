@@ -1,5 +1,7 @@
 package org.keycloak.ssf.receiver.event.mapper;
 
+import org.keycloak.events.Details;
+import org.keycloak.events.EventType;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RealmModel;
 import org.keycloak.models.UserManager;
@@ -81,6 +83,10 @@ public class PurgeLinkedUserSsfEventAction implements SsfEventAction {
                 userCache.evict(realm, user);
             }
         }
+
+        context.newUserEvent(EventType.USER_DELETED, userId)
+                .detail(Details.IDENTITY_PROVIDER, linkedAlias)
+                .success();
 
         LOG.infof("Deleted user in response to SSF event. realm=%s receiver=%s mapper=%s userId=%s eventType=%s",
                 realm.getName(), context.getMapper().getIdentityProviderAlias(), context.getMapper().getName(),

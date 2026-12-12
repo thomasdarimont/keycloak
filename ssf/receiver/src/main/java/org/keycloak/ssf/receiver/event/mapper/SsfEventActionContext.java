@@ -1,5 +1,10 @@
 package org.keycloak.ssf.receiver.event.mapper;
 
+import java.io.IOException;
+
+import org.keycloak.events.Details;
+import org.keycloak.events.EventBuilder;
+import org.keycloak.events.EventType;
 import org.keycloak.models.FederatedIdentityModel;
 import org.keycloak.models.IdentityProviderMapperModel;
 import org.keycloak.models.KeycloakSession;
@@ -7,6 +12,7 @@ import org.keycloak.models.RealmModel;
 import org.keycloak.models.UserModel;
 import org.keycloak.ssf.event.SsfEvent;
 import org.keycloak.ssf.event.SsfEventRegistry;
+import org.keycloak.ssf.event.token.SsfSecurityEventToken;
 import org.keycloak.ssf.receiver.event.processor.SsfEventContext;
 import org.keycloak.ssf.receiver.registration.SsfReceiverRegistrationProviderConfig;
 import org.keycloak.ssf.subject.ComplexSubjectId;
@@ -14,6 +20,7 @@ import org.keycloak.ssf.subject.IssuerSubjectId;
 import org.keycloak.ssf.subject.SubjectId;
 import org.keycloak.ssf.subject.SubjectResolution;
 import org.keycloak.ssf.subject.SubjectResolver;
+import org.keycloak.util.JsonSerialization;
 
 import org.jboss.logging.Logger;
 
@@ -25,6 +32,11 @@ import org.jboss.logging.Logger;
  * operate on a user call {@link #resolveUser()}.
  */
 public class SsfEventActionContext {
+
+    /**
+     * Value of the event detail {@link Details#REASON} for changes made in response to an SSF event.
+     */
+    public static final String REASON_SSF_EVENT = "ssf_event";
 
     protected static final Logger LOG = Logger.getLogger(SsfEventActionContext.class);
 
@@ -190,5 +202,41 @@ public class SsfEventActionContext {
             return userResolution.user();
         }
         return null;
+    }
+
+    /**
+     * Creates a Keycloak user event of the given type for a change this action made to the given
+     * user, with details that trace the change back to the SSF event and the mapper that caused it.
+     * The detail {@link Details#REASON} states that an SSF event caused the change.
+     * The caller adds further details and completes it with {@link EventBuilder#success()}.
+     */
+    public EventBuilder newUserEvent(EventType eventType, String userId) {
+
+        EventBuilder eventBuilder = new EventBuilder(getRealm(), getSession())
+                .event(eventType)
+                .user(userId)
+                .detail(Details.REASON, REASON_SSF_EVENT)
+                .detail("ssf_set_event_type", event.getEventType())
+                // the local alias of the event type, omitted if it has none
+                .detail("ssf_set_event_alias", getEventAlias())
+                .detail("ssf_receiver_alias", mapper.getIdentityProviderAlias())
+                .detail("ssf_mapper", mapper.getName());
+
+        SsfSecurityEventToken securityEventToken = eventContext.getSecurityEventToken();
+        if (securityEventToken != null) {
+            eventBuilder.detail("ssf_set_jti", securityEventToken.getJti())
+                    .detail("ssf_set_txn", securityEventToken.getTxn())
+                    .detail("ssf_set_issuer", securityEventToken.getIss());
+        }
+
+        if (subjectId != null) {
+            try {
+                eventBuilder.detail("ssf_set_sub_id", JsonSerialization.writeValueAsString(subjectId));
+            } catch (IOException e) {
+                LOG.warn("Failed to serialize SubjectId", e);
+            }
+        }
+
+        return eventBuilder;
     }
 }
