@@ -215,6 +215,28 @@ public interface EventType {
     EventType JWT_AUTHORIZATION_GRANT_ERROR = BuiltinEventType.JWT_AUTHORIZATION_GRANT_ERROR;
 
     /**
+     * A user was disabled by the system rather than by the user or an administrator. The detail
+     * {@link Details#REASON} tells what caused the change.
+     */
+    EventType USER_DISABLED = BuiltinEventType.USER_DISABLED;
+    EventType USER_DISABLED_ERROR = BuiltinEventType.USER_DISABLED_ERROR;
+
+    /**
+     * A user was enabled by the system rather than by an administrator. The detail
+     * {@link Details#REASON} tells what caused the change.
+     */
+    EventType USER_ENABLED = BuiltinEventType.USER_ENABLED;
+    EventType USER_ENABLED_ERROR = BuiltinEventType.USER_ENABLED_ERROR;
+
+    /**
+     * A user was deleted by the system rather than by the user or an administrator. The detail
+     * {@link Details#REASON} tells what caused the change. Users deleting their own account are
+     * recorded as {@link #DELETE_ACCOUNT}.
+     */
+    EventType USER_DELETED = BuiltinEventType.USER_DELETED;
+    EventType USER_DELETED_ERROR = BuiltinEventType.USER_DELETED_ERROR;
+
+    /**
      * The unique name of this event type, as it is stored, shown in the admin console and used in configuration.
      */
     String name();

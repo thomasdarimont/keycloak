@@ -211,6 +211,17 @@ public enum BuiltinEventType implements EventType, EnumWithStableIndex {
 
     JWT_AUTHORIZATION_GRANT(70, true),
     JWT_AUTHORIZATION_GRANT_ERROR(0x10000 + JWT_AUTHORIZATION_GRANT.getStableIndex(), true),
+
+    // A user was disabled, enabled or deleted by the system rather than by the user or an administrator,
+    // e.g. in response to a security event. The detail "reason" tells what caused the change.
+    USER_DISABLED(71, true),
+    USER_DISABLED_ERROR(0x10000 + USER_DISABLED.getStableIndex(), false),
+
+    USER_ENABLED(73, true),
+    USER_ENABLED_ERROR(0x10000 + USER_ENABLED.getStableIndex(), false),
+
+    USER_DELETED(72, true),
+    USER_DELETED_ERROR(0x10000 + USER_DELETED.getStableIndex(), false),
     ;
 
     private final int stableIndex;
