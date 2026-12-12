@@ -12,6 +12,7 @@ import java.util.stream.Collectors;
 
 import jakarta.ws.rs.core.Response;
 
+import org.keycloak.OAuth2Constants;
 import org.keycloak.admin.client.Keycloak;
 import org.keycloak.admin.client.resource.ClientResource;
 import org.keycloak.admin.client.resource.UserResource;
@@ -32,6 +33,7 @@ import org.keycloak.representations.idm.IdentityProviderMapperRepresentation;
 import org.keycloak.representations.idm.IdentityProviderRepresentation;
 import org.keycloak.representations.idm.RealmEventsConfigRepresentation;
 import org.keycloak.representations.idm.UserRepresentation;
+import org.keycloak.representations.idm.UserSessionRepresentation;
 import org.keycloak.representations.workflows.WorkflowRepresentation;
 import org.keycloak.representations.workflows.WorkflowStepRepresentation;
 import org.keycloak.ssf.Ssf;
@@ -44,6 +46,7 @@ import org.keycloak.ssf.receiver.event.SsfReceiverEventTypes;
 import org.keycloak.ssf.receiver.event.mapper.DisableUserSsfEventAction;
 import org.keycloak.ssf.receiver.event.mapper.EnableUserSsfEventAction;
 import org.keycloak.ssf.receiver.event.mapper.EndLinkedIdpSessionsSsfEventAction;
+import org.keycloak.ssf.receiver.event.mapper.EndOfflineSessionsSsfEventAction;
 import org.keycloak.ssf.receiver.event.mapper.EndSessionsSsfEventAction;
 import org.keycloak.ssf.receiver.event.mapper.IgnoreSsfEventAction;
 import org.keycloak.ssf.receiver.event.mapper.PurgeLinkedUserSsfEventAction;
@@ -140,6 +143,8 @@ public class SsfBrokeredSessionRevocationTests {
     static final String USER_RECORDED_ONCE = "nina";
     static final String USER_REENABLED = "olga";
     static final String USER_DISABLED_BY_ADMIN = "paul";
+    static final String USER_TWO_IDP_SESSIONS = "quinn";
+    static final String USER_OFFLINE = "rita";
     static final String USER_PASSWORD = "test";
 
     static final Map<String, String> EVENT_ALIASES = Map.of(
@@ -544,6 +549,84 @@ public class SsfBrokeredSessionRevocationTests {
             updateEventMapper(disableMapper);
             enableMapper.setConfig(enableConfig);
             updateEventMapper(enableMapper);
+        }
+    }
+
+    @Test
+    public void testEndLinkedIdpSessionsEndsOnlySessionsOfRevokedIdpSession() {
+
+        IdentityProviderMapperRepresentation mapper = eventMapper(CaepSessionRevoked.TYPE);
+        Map<String, String> originalConfig = new HashMap<>(mapper.getConfig());
+        try {
+            mapper.getConfig().put(SsfEventMapper.ACTION, EndLinkedIdpSessionsSsfEventAction.ID);
+            updateEventMapper(mapper);
+
+            // two sign-ins from different browsers: two sessions at the IdP, each with a session in the app realm
+            loginViaBroker(USER_TWO_IDP_SESSIONS);
+            cleanup();
+            loginViaBroker(USER_TWO_IDP_SESSIONS);
+            List<UserSessionRepresentation> idpSessions = idpUser(USER_TWO_IDP_SESSIONS).getUserSessions();
+            Assertions.assertEquals(2, idpSessions.size());
+            Assertions.assertEquals(2, appSessionCount(USER_TWO_IDP_SESSIONS));
+
+            // admin ends one of the sessions at the IdP -> CAEP session-revoked naming that session
+            idpRealm.admin().deleteSession(idpSessions.get(0).getId(), false);
+
+            Awaitility.await("app session of the revoked IdP session of '" + USER_TWO_IDP_SESSIONS + "' to be removed")
+                    .atMost(REVOCATION_TIMEOUT)
+                    .pollInterval(Duration.ofMillis(250))
+                    .untilAsserted(() -> Assertions.assertEquals(1, appSessionCount(USER_TWO_IDP_SESSIONS)));
+            Awaitility.await("app session of the other IdP session of '" + USER_TWO_IDP_SESSIONS + "' to be kept")
+                    .during(Duration.ofSeconds(2))
+                    .atMost(Duration.ofSeconds(4))
+                    .pollInterval(Duration.ofMillis(250))
+                    .until(() -> appSessionCount(USER_TWO_IDP_SESSIONS) == 1);
+
+            idpRealm.admin().deleteSession(idpSessions.get(1).getId(), false);
+            awaitNoAppSessions(USER_TWO_IDP_SESSIONS);
+        } finally {
+            mapper.setConfig(originalConfig);
+            updateEventMapper(mapper);
+        }
+    }
+
+    @Test
+    public void testEndOfflineSessionsActionRemovesOfflineSessions() {
+
+        IdentityProviderMapperRepresentation mapper = eventMapper(CaepCredentialChange.TYPE);
+        Map<String, String> originalConfig = new HashMap<>(mapper.getConfig());
+        try {
+            mapper.getConfig().put(SsfEventMapper.ACTION, EndOfflineSessionsSsfEventAction.ID);
+            updateEventMapper(mapper);
+
+            loginViaBroker(USER_OFFLINE);
+            UserResource appUser = userByUsername(appRealm, USER_OFFLINE);
+
+            // an offline session of the brokered user in the app realm, obtained with a local password
+            CredentialRepresentation localPassword = new CredentialRepresentation();
+            localPassword.setType(CredentialRepresentation.PASSWORD);
+            localPassword.setValue("local-" + USER_PASSWORD);
+            localPassword.setTemporary(false);
+            appUser.resetPassword(localPassword);
+            oauth.scope(OAuth2Constants.OFFLINE_ACCESS);
+            Assertions.assertNotNull(oauth.passwordGrantRequest(USER_OFFLINE, "local-" + USER_PASSWORD).send().getRefreshToken());
+            String clientUuid = appRealm.admin().clients().findByClientId(oauth.getClientId()).get(0).getId();
+            Assertions.assertEquals(1, appUser.getOfflineSessions(clientUuid).size());
+            int onlineSessions = appSessionCount(USER_OFFLINE);
+
+            resetIdpPassword(USER_OFFLINE, "changed-" + USER_PASSWORD);
+
+            Awaitility.await("offline session of '" + USER_OFFLINE + "' to be removed by the SSF receiver")
+                    .atMost(REVOCATION_TIMEOUT)
+                    .pollInterval(Duration.ofMillis(250))
+                    .untilAsserted(() -> Assertions.assertTrue(appUser.getOfflineSessions(clientUuid).isEmpty()));
+
+            // online sessions are left to the other session actions
+            Assertions.assertEquals(onlineSessions, appSessionCount(USER_OFFLINE));
+        } finally {
+            oauth.scope(null);
+            mapper.setConfig(originalConfig);
+            updateEventMapper(mapper);
         }
     }
 
@@ -1165,7 +1248,9 @@ public class SsfBrokeredSessionRevocationTests {
                     user(USER_NOT_BROKERED_PURGED, "Mona", "Miller"),
                     user(USER_RECORDED_ONCE, "Nina", "Nolan"),
                     user(USER_REENABLED, "Olga", "Owens"),
-                    user(USER_DISABLED_BY_ADMIN, "Paul", "Parker")
+                    user(USER_DISABLED_BY_ADMIN, "Paul", "Parker"),
+                    user(USER_TWO_IDP_SESSIONS, "Quinn", "Quill"),
+                    user(USER_OFFLINE, "Rita", "Reyes")
             );
 
             realm.clients(

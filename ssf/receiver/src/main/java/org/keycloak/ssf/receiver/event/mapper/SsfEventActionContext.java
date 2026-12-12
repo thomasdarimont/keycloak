@@ -17,6 +17,7 @@ import org.keycloak.ssf.receiver.event.processor.SsfEventContext;
 import org.keycloak.ssf.receiver.registration.SsfReceiverRegistrationProviderConfig;
 import org.keycloak.ssf.subject.ComplexSubjectId;
 import org.keycloak.ssf.subject.IssuerSubjectId;
+import org.keycloak.ssf.subject.OpaqueSubjectId;
 import org.keycloak.ssf.subject.SubjectId;
 import org.keycloak.ssf.subject.SubjectResolution;
 import org.keycloak.ssf.subject.SubjectResolver;
@@ -116,6 +117,20 @@ public class SsfEventActionContext {
      */
     public String getLinkedIdentityProviderAlias() {
         return eventContext.getReceiver().getConfig().getLinkedIdentityProviderAlias();
+    }
+
+    /**
+     * The identifier of the session the event refers to at the transmitter, if the subject names
+     * one: the {@code session} member of a complex subject in {@code opaque} format, as used e.g.
+     * for CAEP session-revoked. {@code null} if the subject does not refer to a session.
+     */
+    public String getSubjectSessionId() {
+        if (subjectId instanceof ComplexSubjectId complexSubjectId
+                && complexSubjectId.getSession() instanceof OpaqueSubjectId sessionSubjectId) {
+            String sessionId = sessionSubjectId.getId();
+            return sessionId == null || sessionId.isBlank() ? null : sessionId;
+        }
+        return null;
     }
 
     /**

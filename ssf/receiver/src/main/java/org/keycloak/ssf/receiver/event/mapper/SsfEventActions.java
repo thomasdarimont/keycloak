@@ -14,6 +14,7 @@ public final class SsfEventActions {
     static {
         register(new EndSessionsSsfEventAction());
         register(new EndLinkedIdpSessionsSsfEventAction());
+        register(new EndOfflineSessionsSsfEventAction());
         register(new DisableUserSsfEventAction());
         register(new EnableUserSsfEventAction());
         register(new UnlinkUserSsfEventAction());

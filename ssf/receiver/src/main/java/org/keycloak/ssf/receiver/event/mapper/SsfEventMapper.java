@@ -101,7 +101,8 @@ public class SsfEventMapper extends AbstractIdentityProviderMapper {
         action.setName(ACTION);
         action.setLabel("Action");
         action.setHelpText("What to do when a matching event is received. 'end-sessions' removes the sessions of the user the event refers to, "
-                + "'end-linked-idp-sessions' removes only the sessions the user established through the identity provider the receiver is linked to, "
+                + "'end-linked-idp-sessions' removes only the sessions the user established through the identity provider the receiver is linked to and, if the event names a session, only those that originate from that session, "
+                + "'end-offline-sessions' removes the offline sessions of that user, which the other session actions keep, "
                 + "'disable-user' disables that user, 'enable-user' enables that user again if it was disabled by this receiver, 'unlink-user' removes the link of that user to the identity provider the receiver is linked to, 'purge-linked-user' deletes that user for good if it is linked to that identity provider, 'trigger-workflow' activates the workflow named in the action parameter for that user, "
                 + "'ignore' accepts the event without doing anything.");
         action.setType(ProviderConfigProperty.LIST_TYPE);
