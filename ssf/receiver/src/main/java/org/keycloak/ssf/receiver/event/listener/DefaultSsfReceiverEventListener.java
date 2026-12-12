@@ -1,7 +1,9 @@
 package org.keycloak.ssf.receiver.event.listener;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.Collectors;
 
 import org.keycloak.events.EventBuilder;
 import org.keycloak.models.IdentityProviderMapperModel;
@@ -52,18 +54,26 @@ public class DefaultSsfReceiverEventListener implements SsfReceiverEventListener
         List<IdentityProviderMapperModel> mappers = SsfEventMappers.getInExecutionOrder(session, receiverAlias);
 
         int matches = 0;
+        List<SsfEventActionContext> recorded = new ArrayList<>();
         for (IdentityProviderMapperModel mapper : mappers) {
             SsfEventMapper eventMapper = getEventMapper(mapper);
             if (eventMapper == null || !eventMapper.matches(mapper, event, registry)) {
                 continue;
             }
             matches++;
-            executeAction(eventContext, event, subjectId, mapper, eventMapper);
+            SsfEventActionContext actionContext = executeAction(eventContext, event, subjectId, mapper, eventMapper);
+            if (actionContext != null && eventMapper.isRecordEvent(mapper)) {
+                recorded.add(actionContext);
+            }
         }
 
         if (matches == 0) {
             LOG.debugf("No SSF event mapper matches, ignoring event. receiver=%s jti=%s eventType=%s",
                     receiverAlias, eventTokenJti, event.getEventType());
+        }
+
+        if (!recorded.isEmpty()) {
+            recordEvent(recorded);
         }
     }
 
@@ -71,14 +81,19 @@ public class DefaultSsfReceiverEventListener implements SsfReceiverEventListener
         return SsfEventMappers.getEventMapper(session, mapper);
     }
 
-    protected void executeAction(SsfEventContext eventContext, SsfEvent event, SubjectId subjectId,
-                                 IdentityProviderMapperModel mapper, SsfEventMapper eventMapper) {
+    /**
+     * Executes the action of the given mapper.
+     *
+     * @return the context the action was executed with, or {@code null} if the mapper refers to an unknown action
+     */
+    protected SsfEventActionContext executeAction(SsfEventContext eventContext, SsfEvent event, SubjectId subjectId,
+                                                  IdentityProviderMapperModel mapper, SsfEventMapper eventMapper) {
 
         SsfEventAction action = eventMapper.getAction(mapper);
         if (action == null) {
             LOG.warnf("SSF event mapper refers to an unknown action, skipping. receiver=%s mapper=%s action=%s",
                     mapper.getIdentityProviderAlias(), mapper.getName(), mapper.getConfig().get(SsfEventMapper.ACTION));
-            return;
+            return null;
         }
 
         LOG.debugf("Executing SSF event action. receiver=%s mapper=%s action=%s eventType=%s",
@@ -89,30 +104,35 @@ public class DefaultSsfReceiverEventListener implements SsfReceiverEventListener
             actionContext.resolveUser();
         }
         action.execute(actionContext);
-
-        if (eventMapper.isRecordEvent(mapper)) {
-            recordEvent(actionContext, action);
-        }
+        return actionContext;
     }
 
     /**
-     * Records that the given SSF event was received and handled with the given action, for mappers
-     * that are configured to do so.
+     * Records that an SSF event was received and handled. A single event is recorded per received SSF
+     * event, listing the mappers that are configured to record it and their actions in execution order.
+     *
+     * @param actionContexts the contexts of the executed mappers that record the event, never empty
      */
-    protected void recordEvent(SsfEventActionContext actionContext, SsfEventAction action) {
+    protected void recordEvent(List<SsfEventActionContext> actionContexts) {
 
-        SsfEventContext eventContext = actionContext.getEventContext();
-        SsfSecurityEventToken securityEventToken = eventContext.getSecurityEventToken();
-        IdentityProviderMapperModel mapper = actionContext.getMapper();
+        SsfEventActionContext first = actionContexts.get(0);
+        SsfSecurityEventToken securityEventToken = first.getEventContext().getSecurityEventToken();
 
-        EventBuilder eventBuilder = new EventBuilder(actionContext.getRealm(), session)
+        String mapperNames = actionContexts.stream()
+                .map(context -> context.getMapper().getName())
+                .collect(Collectors.joining(","));
+        String actionIds = actionContexts.stream()
+                .map(context -> context.getMapper().getConfig().get(SsfEventMapper.ACTION))
+                .collect(Collectors.joining(","));
+
+        EventBuilder eventBuilder = new EventBuilder(first.getRealm(), session)
                 .event(SsfReceiverEventTypes.SSF_EVENT_RECEIVED)
-                .detail("ssf_set_event_type", actionContext.getEvent().getEventType())
+                .detail("ssf_set_event_type", first.getEvent().getEventType())
                 // the local alias of the event type, omitted if it has none
-                .detail("ssf_set_event_alias", actionContext.getEventAlias())
-                .detail("ssf_receiver_alias", mapper.getIdentityProviderAlias())
-                .detail("ssf_mapper", mapper.getName())
-                .detail("ssf_action", action.getId());
+                .detail("ssf_set_event_alias", first.getEventAlias())
+                .detail("ssf_receiver_alias", first.getMapper().getIdentityProviderAlias())
+                .detail("ssf_mappers", mapperNames)
+                .detail("ssf_actions", actionIds);
 
         if (securityEventToken != null) {
             eventBuilder.detail("ssf_set_jti", securityEventToken.getJti())
@@ -120,11 +140,12 @@ public class DefaultSsfReceiverEventListener implements SsfReceiverEventListener
                     .detail("ssf_set_issuer", securityEventToken.getIss());
         }
 
-        if (actionContext.getSubjectId() != null) {
-            eventBuilder.detail("ssf_set_sub_id", writeAsString(actionContext.getSubjectId()));
+        if (first.getSubjectId() != null) {
+            eventBuilder.detail("ssf_set_sub_id", writeAsString(first.getSubjectId()));
         }
 
-        UserModel user = actionContext.resolveUser();
+        // resolved before the first recording mapper ran, a later action may have deleted the user
+        UserModel user = first.resolveUser();
         if (user != null) {
             eventBuilder.user(user);
         }

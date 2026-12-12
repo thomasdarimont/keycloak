@@ -133,6 +133,7 @@ public class SsfBrokeredSessionRevocationTests {
     static final String USER_PURGED = "kate";
     static final String USER_UNLINKED = "leo";
     static final String USER_NOT_BROKERED_PURGED = "mona";
+    static final String USER_RECORDED_ONCE = "nina";
     static final String USER_PASSWORD = "test";
 
     static final Map<String, String> EVENT_ALIASES = Map.of(
@@ -420,9 +421,9 @@ public class SsfBrokeredSessionRevocationTests {
                         Map<String, String> details = events.get(0).getDetails();
                         Assertions.assertEquals(RiscAccountDisabled.TYPE, details.get("ssf_set_event_type"));
                         Assertions.assertEquals("RiscAccountDisabled", details.get("ssf_set_event_alias"));
-                        Assertions.assertEquals(IgnoreSsfEventAction.ID, details.get("ssf_action"));
+                        Assertions.assertEquals(IgnoreSsfEventAction.ID, details.get("ssf_actions"));
                         Assertions.assertEquals(SSF_RECEIVER_ALIAS, details.get("ssf_receiver_alias"));
-                        Assertions.assertEquals(mapper.getName(), details.get("ssf_mapper"));
+                        Assertions.assertEquals(mapper.getName(), details.get("ssf_mappers"));
                     });
 
             // the event was only recorded, the session is untouched
@@ -430,6 +431,44 @@ public class SsfBrokeredSessionRevocationTests {
         } finally {
             mapper.setConfig(originalConfig);
             updateEventMapper(mapper);
+        }
+    }
+
+    @Test
+    public void testEventHandledByMultipleRecordingMappersIsRecordedOnce() {
+
+        IdentityProviderMapperRepresentation endSessions = eventMapper(RiscAccountDisabled.TYPE);
+        Map<String, String> originalConfig = new HashMap<>(endSessions.getConfig());
+        List<String> addedMapperIds = new ArrayList<>();
+        try {
+            endSessions.getConfig().put(SsfEventMapper.RECORD_EVENT, "true");
+            updateEventMapper(endSessions);
+
+            // two more mappers for the same event, running after the initial one: only one of them records the event
+            addedMapperIds.add(addIgnoringEventMapper("account-disabled-audit", "RiscAccountDisabled", 5, true));
+            addedMapperIds.add(addIgnoringEventMapper("account-disabled-silent", "RiscAccountDisabled", 6, false));
+
+            loginViaBroker(USER_RECORDED_ONCE);
+            String appUserId = userByUsername(appRealm, USER_RECORDED_ONCE).toRepresentation().getId();
+
+            UserResource user = idpUser(USER_RECORDED_ONCE);
+            UserRepresentation representation = user.toRepresentation();
+            representation.setEnabled(false);
+            user.update(representation);
+
+            awaitNoAppSessions(USER_RECORDED_ONCE);
+
+            // a single event lists the recording mappers and their actions in execution order
+            List<EventRepresentation> events = appRealm.admin().getEvents(
+                    List.of(SsfReceiverEventTypes.SSF_EVENT_RECEIVED.name()), null, appUserId, null, null, null, null, null);
+            Assertions.assertEquals(1, events.size());
+            Map<String, String> details = events.get(0).getDetails();
+            Assertions.assertEquals(endSessions.getName() + ",account-disabled-audit", details.get("ssf_mappers"));
+            Assertions.assertEquals(EndSessionsSsfEventAction.ID + "," + IgnoreSsfEventAction.ID, details.get("ssf_actions"));
+        } finally {
+            addedMapperIds.forEach(mapperId -> appRealm.admin().identityProviders().get(SSF_RECEIVER_ALIAS).delete(mapperId));
+            endSessions.setConfig(originalConfig);
+            updateEventMapper(endSessions);
         }
     }
 
@@ -695,7 +734,7 @@ public class SsfBrokeredSessionRevocationTests {
             List<EventRepresentation> events = appRealm.admin().getEvents(
                     List.of(SsfReceiverEventTypes.SSF_EVENT_RECEIVED.name()), null, appUserId, null, null, null, null, null);
             Assertions.assertEquals(1, events.size());
-            Assertions.assertEquals(PurgeLinkedUserSsfEventAction.ID, events.get(0).getDetails().get("ssf_action"));
+            Assertions.assertEquals(PurgeLinkedUserSsfEventAction.ID, events.get(0).getDetails().get("ssf_actions"));
         } finally {
             mapper.setConfig(originalConfig);
             updateEventMapper(mapper);
@@ -854,6 +893,22 @@ public class SsfBrokeredSessionRevocationTests {
                 .orElseThrow(() -> new AssertionError("expected an SSF event mapper for " + eventType));
     }
 
+    protected String addIgnoringEventMapper(String name, String eventType, int priority, boolean recordEvent) {
+        IdentityProviderMapperRepresentation mapper = new IdentityProviderMapperRepresentation();
+        mapper.setName(name);
+        mapper.setIdentityProviderAlias(SSF_RECEIVER_ALIAS);
+        mapper.setIdentityProviderMapper(SsfEventMapper.PROVIDER_ID);
+        mapper.setConfig(new HashMap<>(Map.of(
+                SsfEventMapper.EVENT_TYPE, eventType,
+                SsfEventMapper.ACTION, IgnoreSsfEventAction.ID,
+                SsfEventMapper.PRIORITY, String.valueOf(priority),
+                SsfEventMapper.RECORD_EVENT, String.valueOf(recordEvent))));
+        try (Response response = appRealm.admin().identityProviders().get(SSF_RECEIVER_ALIAS).addMapper(mapper)) {
+            Assertions.assertEquals(201, response.getStatus());
+            return ApiUtil.getCreatedId(response);
+        }
+    }
+
     protected void updateEventMapper(IdentityProviderMapperRepresentation mapper) {
         appRealm.admin().identityProviders().get(SSF_RECEIVER_ALIAS).update(mapper.getId(), mapper);
     }
@@ -993,7 +1048,8 @@ public class SsfBrokeredSessionRevocationTests {
                     user(USER_TWO_SESSIONS, "Judy", "Jones"),
                     user(USER_PURGED, "Kate", "King"),
                     user(USER_UNLINKED, "Leo", "Lane"),
-                    user(USER_NOT_BROKERED_PURGED, "Mona", "Miller")
+                    user(USER_NOT_BROKERED_PURGED, "Mona", "Miller"),
+                    user(USER_RECORDED_ONCE, "Nina", "Nolan")
             );
 
             realm.clients(
